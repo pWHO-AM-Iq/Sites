@@ -1,0 +1,281 @@
+.tt-dialog {
+  --dialog-bg: #151b24;
+  --dialog-panel: #10141c;
+  --dialog-border: #303a48;
+  --dialog-text: #edf1f7;
+  --dialog-muted: #a7b3c2;
+  --dialog-accent: #4cd5a7;
+  --dialog-accent-ink: #061910;
+  --dialog-danger: #ff8e98;
+  background: var(--dialog-bg);
+  color: var(--dialog-text);
+  border: 1px solid var(--dialog-border);
+  border-radius: 12px;
+  box-shadow: 0 20px 70px #0008;
+  color-scheme: dark;
+  font: inherit;
+  width: min(660px, calc(100% - 2rem));
+  max-width: none;
+  max-height: min(84dvh, 760px);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.tt-dialog[data-dialog-theme='light'] {
+  --dialog-bg: #f7f9fc;
+  --dialog-panel: #fff;
+  --dialog-border: #c7d2db;
+  --dialog-text: #202b39;
+  --dialog-muted: #4d5e72;
+  --dialog-accent: #087950;
+  --dialog-accent-ink: #fff;
+  --dialog-danger: #a52332;
+  color-scheme: light;
+}
+.tt-dialog::backdrop {
+  background: #03070cb8;
+}
+.tt-dialog :focus-visible {
+  outline: 2px solid var(--dialog-accent);
+  outline-offset: 2px;
+}
+.tt-dialog-header,
+.tt-dialog-footer {
+  position: sticky;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.75rem 1rem;
+  z-index: 1;
+  background: var(--dialog-bg);
+}
+.tt-dialog-header {
+  top: 0;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--dialog-border);
+}
+.tt-dialog-header h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.tt-dialog-footer {
+  bottom: 0;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--dialog-border);
+}
+.tt-dialog-body {
+  padding: 1rem;
+  display: grid;
+  gap: 0.9rem;
+}
+.tt-dialog p,
+.tt-dialog h3 {
+  margin: 0;
+}
+.tt-dialog h3 {
+  font-size: 0.95rem;
+}
+.tt-dialog button,
+.tt-dialog select,
+.tt-dialog input {
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: var(--dialog-panel);
+  border: 1px solid var(--dialog-border);
+  border-radius: 6px;
+  min-height: 39px;
+  padding: 0.35rem 0.55rem;
+}
+.tt-dialog button {
+  cursor: pointer;
+}
+.tt-dialog button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.tt-dialog button:not(:disabled):hover {
+  border-color: var(--dialog-muted);
+}
+.tt-dialog button.tt-accent {
+  color: var(--dialog-accent-ink);
+  background: var(--dialog-accent);
+  font-weight: 650;
+}
+.tt-dialog button.tt-danger {
+  color: var(--dialog-danger);
+}
+.tt-dialog .tt-dialog-icon {
+  min-width: 40px;
+  background: transparent;
+  font-size: 1.15rem;
+}
+.tt-dialog .tt-favorite[aria-pressed='true'] {
+  color: #e5b76c;
+}
+.tt-dialog[data-dialog-theme='light'] .tt-favorite[aria-pressed='true'] {
+  color: #835509;
+}
+.tt-dialog .tt-muted,
+.tt-dialog small {
+  color: var(--dialog-muted);
+}
+.tt-dialog .tt-error {
+  color: var(--dialog-danger);
+}
+.tt-dialog fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.7rem;
+  border: 1px solid var(--dialog-border);
+  border-radius: 7px;
+}
+.tt-dialog fieldset > :where(p, .tt-checkbox) {
+  margin-top: 0.5rem;
+}
+.tt-dialog legend {
+  padding-inline: 0.3rem;
+  font-weight: 600;
+}
+.tt-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+.tt-dialog label:not(.tt-checkbox) {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 0.2rem;
+  color: var(--dialog-muted);
+  font-size: 0.88rem;
+}
+.tt-dialog label :where(input, select) {
+  max-width: 100%;
+}
+.tt-dialog label.tt-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.92rem;
+}
+.tt-dialog label.tt-checkbox input {
+  min-height: auto;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--dialog-accent);
+}
+.tt-dialog-controls,
+.tt-segment {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.tt-dialog-controls {
+  justify-content: space-between;
+}
+.tt-indicator-actions {
+  margin-top: 0.65rem;
+}
+.tt-segment button[aria-pressed='true'],
+.tt-symbol-select[aria-current='true'] {
+  border-color: var(--dialog-accent);
+  color: var(--dialog-accent);
+}
+.tt-symbols {
+  display: grid;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  gap: 0.35rem;
+}
+.tt-symbol-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.35rem;
+}
+.tt-symbol-select {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 0.3rem;
+  text-align: start;
+  align-items: center;
+}
+.tt-symbol-select small {
+  display: block;
+}
+.tt-symbol-reason {
+  grid-column: 2;
+}
+.tt-metrics {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--dialog-border);
+  border: 1px solid var(--dialog-border);
+}
+.tt-metrics > div {
+  padding: 0.55rem;
+  min-width: 0;
+  background: var(--dialog-panel);
+}
+.tt-metrics dt {
+  color: var(--dialog-muted);
+  font-size: 0.8rem;
+}
+.tt-metrics dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.tt-results table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.tt-results :where(th, td) {
+  padding: 0.3rem;
+  text-align: start;
+  border-bottom: 1px solid var(--dialog-border);
+}
+.tt-results summary {
+  cursor: pointer;
+  padding: 0.25rem 0;
+  min-height: 34px;
+}
+.tt-results-table {
+  overflow-x: auto;
+}
+.tt-clear-results {
+  display: grid;
+  gap: 0.55rem;
+  border: 1px solid var(--dialog-danger);
+  border-radius: 7px;
+  padding: 0.7rem;
+}
+@media (max-width: 480px) {
+  .tt-dialog {
+    max-height: 90dvh;
+    width: calc(100% - 1rem);
+  }
+  .tt-dialog-header,
+  .tt-dialog-body,
+  .tt-dialog-footer {
+    padding-inline: 0.7rem;
+  }
+  .tt-dialog button,
+  .tt-dialog select,
+  .tt-dialog input:not([type='checkbox']) {
+    min-height: 44px;
+  }
+  .tt-form-grid {
+    column-gap: 0.5rem;
+  }
+  .tt-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
