@@ -20,15 +20,7 @@ import { useProfile } from '../stores/profile';
 import { useSession, type Mode, type Choice } from '../stores/session';
 import type { Instrument } from '../data/schema';
 
-export function price(value: number | null | undefined, precision?: number | null) {
-  if (value == null || !Number.isFinite(value)) return '—';
-  return value.toLocaleString(
-    'en-US',
-    precision == null
-      ? { maximumSignificantDigits: 12 }
-      : { minimumFractionDigits: Math.min(precision, 12), maximumFractionDigits: Math.min(precision, 12) },
-  );
-}
+import { price, priceDifference } from './prices';
 export function outcome(record: TrainingRecord, t: Labels) {
   const labels = {
     correct: t.correct,
@@ -362,7 +354,7 @@ export function TradePanel({
             <span>{result.mode === 'direction' ? t.change : 'R'}</span>
             <strong>
               {result.mode === 'direction'
-                ? price(result.result.delta, instrument?.precision)
+                ? priceDifference(result.result.exit, result.result.entry, instrument?.precision)
                 : price(result.result.r, 2)}
             </strong>
             {result.mode === 'direction' && (

@@ -22,7 +22,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Header, DrawingRail, IconButton } from '../components/Toolbar';
-import { TradePanel, outcome, price } from '../components/TradePanel';
+import { TradePanel, outcome } from '../components/TradePanel';
+import { price, priceDifference } from '../components/prices';
 import { Advertising } from '../components/Advertising';
 import { localAccess } from './subscription';
 import { getProvider } from '../data/providers';
@@ -363,11 +364,11 @@ export default function App() {
               <span className="head-rule" />
               <div className="last-quote">
                 <strong data-testid="visible-price">{price(last?.c, instrument?.precision)}</strong>
-                {diff != null && (
+                {diff != null && last && prior && (
                   <span className={diff < 0 ? 'negative' : 'positive'}>
                     {diff < 0 ? <ArrowDownRight size={13} /> : <ArrowUpRight size={13} />}
                     {diff >= 0 ? '+' : ''}
-                    {price(diff, instrument?.precision)}
+                    {priceDifference(last.c, prior.c, instrument?.precision)}
                   </span>
                 )}
               </div>
