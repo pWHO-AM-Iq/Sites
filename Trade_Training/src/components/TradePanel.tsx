@@ -14,10 +14,11 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { positionMetrics, validatePosition, type PositionSettings, type TrainingRecord } from '../engines';
+import { positionMetrics, validatePosition, type PositionReason, type PositionSettings, type TrainingRecord } from '../engines';
+import { validatePositionBars } from '../app/subscription';
 import { copy, type Labels } from '../i18n/workspace';
 import { useProfile } from '../stores/profile';
-import { useSession, type Mode, type Choice } from '../stores/session';
+import { elapsedPositionBars, revealedPositionFill, useSession, type Mode, type Choice } from '../stores/session';
 import type { Instrument } from '../data/schema';
 
 import { price, priceDifference } from './prices';
@@ -30,6 +31,7 @@ export function outcome(record: TrainingRecord, t: Labels) {
     tp: t.good,
     sl: t.stopped,
     timeout: t.timeout,
+    expired: t.expired,
     ambiguous: t.ambiguous,
   };
   return labels[record.result.outcome];
@@ -71,29 +73,71 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
     p = session.position;
   if (!p) return null;
   const edit = (delta: Partial<PositionSettings>) => session.setPosition(delta);
-  const problem = validatePosition(p);
-  const m = problem ? null : positionMetrics(p, instrument?.pip);
+  const free = session.access.subscription === 'free';
+  const maxBars = session.access.position.paidMaxBars;
+  let m = null;
+  try {
+    validatePositionBars(session.access, p.maxBars);
+    if (!validatePosition(p, session.question?.anchor.c)) m = positionMetrics(p, instrument?.pip);
+  } catch {
+    // An incomplete draft or an overflowing risk calculation has no usable preview.
+  }
+  const problem = m === null;
   const num = (x: number | null | undefined) => price(x, 2);
   return (
     <div className="position-editor">
-      <div className="side-switch">
-        {(['LONG', 'SHORT'] as const).map((side) => (
-          <button
-            type="button"
-            key={side}
-            data-testid={'side-' + side}
-            aria-pressed={p.side === side}
-            className={p.side === side ? side.toLowerCase() : ''}
-            onClick={() => session.setSide(side)}
-          >
-            {side}
-          </button>
-        ))}
+      <div className="order-heading">
+        <h3>{t.pendingOrder}</h3>
+        <small>{t.pendingPrompt}</small>
       </div>
-      <Numeric label={t.entry} id="entry" value={p.entry} onChange={(entry) => edit({ entry })} />
+      <div className="order-choices">
+        <div className="side-switch" role="group" aria-label={t.orderKind}>
+          {(['limit', 'stop'] as const).map((kind) => (
+            <button
+              type="button"
+              key={kind}
+              data-testid={'order-' + kind}
+              aria-pressed={p.orderKind === kind}
+              className={p.orderKind === kind ? 'order-selected' : ''}
+              onClick={() => session.setOrderKind(kind)}
+            >
+              {kind === 'limit' ? t.orderLimit : t.orderStop}
+            </button>
+          ))}
+        </div>
+        <div className="side-switch" role="group" aria-label={t.direction}>
+          {(['LONG', 'SHORT'] as const).map((side) => (
+            <button
+              type="button"
+              key={side}
+              data-testid={'side-' + side}
+              aria-pressed={p.side === side}
+              className={p.side === side ? side.toLowerCase() : ''}
+              onClick={() => session.setSide(side)}
+            >
+              {side}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Numeric label={t.plannedEntry} id="entry" value={p.entry} onChange={(entry) => edit({ entry })} />
+      <small>{(p.side === 'LONG') === (p.orderKind === 'stop') ? t.triggerAbove : t.triggerBelow}</small>
       <div className="field-pair">
         <Numeric label={t.tpLabel} id="tp" value={p.tp} onChange={(tp) => edit({ tp })} />
         <Numeric label={t.slLabel} id="sl" value={p.sl} onChange={(sl) => edit({ sl })} />
+      </div>
+      <div className="evaluation-window">
+        {free ? (
+          <div className="fixed-horizon" data-testid="fixed-position-horizon">
+            <span>{t.holding}</span>
+            <strong>{session.access.position.freeBars}{t.bars}</strong>
+            <small>{t.freeHorizon}</small>
+          </div>
+        ) : (
+          <Numeric label={t.holding} id="max-bars" min={1} max={maxBars} step="1" value={p.maxBars}
+            onChange={(maxBars) => edit({ maxBars })} />
+        )}
+        <small>{t.horizonScope}</small>
       </div>
       <div className="risk-summary">
         <span>{t.rr}</span>
@@ -153,30 +197,67 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
         ) : (
           <Numeric label={t.risk} id="risk" value={p.risk} onChange={(risk) => edit({ risk })} />
         )}
-        <Numeric
-          label={t.holding}
-          id="max-bars"
-          min={1}
-          max={5000}
-          step="1"
-          value={p.maxBars}
-          onChange={(maxBars) => edit({ maxBars })}
-        />
         <Numeric label={t.spread} id="spread" value={p.spread} onChange={(spread) => edit({ spread })} />
         <Numeric label={t.fee} id="fee" value={p.cost} onChange={(cost) => edit({ cost })} />
         <small>{t.positionInfo}</small>
       </details>
-      {(problem || p.maxBars > 5000) && <p className="error-line">{t.invalidPosition}</p>}
+      {problem && <p className="error-line">{t.invalidPosition}</p>}
       <button
         className="action-primary"
         data-testid="confirm-position"
-        disabled={!!problem || p.maxBars > 5000}
+        disabled={!!problem}
         onClick={() => void session.confirmPosition()}
       >
         <Flag size={15} />
         {t.confirm}
       </button>
       <small className="muted">{t.simulated}</small>
+    </div>
+  );
+}
+
+const utc = (timestamp: number) => new Date(timestamp * 1000).toISOString();
+const utcText = (timestamp: number) => utc(timestamp).slice(0, 16).replace('T', ' ') + ' UTC';
+
+function PositionPlayback({ session, instrument, t }: {
+  session: ReturnType<typeof useSession.getState>;
+  instrument?: Instrument;
+  t: Labels;
+}) {
+  const p = session.position;
+  if (!p) return null;
+  const fill = revealedPositionFill(session);
+  const elapsed = elapsedPositionBars(session);
+  const status = fill ? t.filledOrder : t.waitingFill;
+  return (
+    <div className="order-playback" data-testid="locked-position">
+      <div className="order-status">
+        <strong role="status" data-testid="position-entry-status" data-state={fill ? 'filled' : 'waiting'}>
+          {status}
+        </strong>
+        <span>{t.lockedOrder}</span>
+      </div>
+      <div className="order-boundary">
+        <span>{t.elapsedBars}</span>
+        <strong data-testid="position-bars-progress">{elapsed} / {p.maxBars}</strong>
+      </div>
+      <progress aria-label={t.elapsedBars} max={p.maxBars} value={elapsed} />
+      <div className="order-planned">
+        <span>{p.side} · {p.orderKind === 'limit' ? t.orderLimit : t.orderStop}</span>
+        <strong>{price(p.entry, instrument?.precision)}</strong>
+        <span>{t.tpLabel}</span>
+        <strong>{price(p.tp, instrument?.precision)}</strong>
+        <span>{t.slLabel}</span>
+        <strong>{price(p.sl, instrument?.precision)}</strong>
+        <span>{p.riskPercent == null ? t.risk : t.riskRate}</span>
+        <strong>{price(p.riskPercent ?? p.risk, 2)}{p.riskPercent == null ? '' : '%'}</strong>
+        {fill && (
+          <>
+            <span>{t.actualFill}</span>
+            <strong data-testid="revealed-fill-price">{price(fill.price, instrument?.precision)}</strong>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -208,8 +289,13 @@ export function TradePanel({
             : t.working;
   const c = q?.anchor.c,
     result = done ? s.pending : null;
-  const horizon =
-    s.mode === 'position' && s.position ? s.position.maxBars : (q?.future.length ?? settings.prediction);
+  const positionNotes: Partial<Record<PositionReason, string>> = {
+    mixed: t.fillMixed, gap: t.fillGap, missing: t.fillMissing, 'entry-gap': t.entryGap, 'entry-mixed': t.entryMixed,
+  };
+  const positionNote = result?.mode === 'position' ? positionNotes[result.result.reason] : undefined;
+  const horizon = s.mode === 'position'
+    ? (s.position?.maxBars ?? s.access.position.freeBars)
+    : (q?.future.length ?? settings.prediction);
   return (
     <aside className="control-panel">
       <div className="panel-heading">
@@ -253,12 +339,22 @@ export function TradePanel({
         <div className="question-facts">
           <span>{t.current}</span>
           <strong data-testid="decision-price">{price(c, instrument?.precision)}</strong>
-          <span>{s.mode === 'position' ? t.holding : t.horizon}</span>
-          <button onClick={openSettings}>
-            {horizon}
-            {t.bars}
-            <ChevronRight size={13} />
-          </button>
+          {s.mode === 'position' && done && (
+            <>
+              <span>{t.holding}</span>
+              <strong>{horizon}{t.bars}</strong>
+            </>
+          )}
+          {s.mode === 'direction' && (
+            <>
+              <span>{t.horizon}</span>
+              <button onClick={openSettings}>
+                {horizon}
+                {t.bars}
+                <ChevronRight size={13} />
+              </button>
+            </>
+          )}
         </div>
       </section>
       {can && s.mode === 'direction' && (
@@ -297,10 +393,13 @@ export function TradePanel({
       )}
       {can && s.mode === 'position' && <PositionEditor instrument={instrument} t={t} />}
       {s.phase === 'grading' && (
-        <div className="working-note" role="status">
-          <Activity size={16} />
-          {t.grading}
-        </div>
+        <>
+          <div className="working-note" role="status">
+            <Activity size={16} />
+            {t.grading}
+          </div>
+          {s.mode === 'position' && <PositionPlayback session={s} instrument={instrument} t={t} />}
+        </>
       )}
       {replay && (
         <section className="replay-card">
@@ -308,14 +407,17 @@ export function TradePanel({
             <Play size={16} />
             {t.replay} <span>{s.chosen}</span>
           </h3>
+          {s.mode === 'position' && <PositionPlayback session={s} instrument={instrument} t={t} />}
           <div className="replay-controls">
             <button
+              data-testid="replay-toggle"
               aria-label={s.playing ? t.pause : t.replayPlay}
               onClick={() => s.setPlaying(!s.playing)}
             >
               {s.playing ? <Pause /> : <Play />}
             </button>
             <button
+              data-testid="replay-step"
               aria-label={t.step}
               onClick={() => {
                 s.setPlaying(false);
@@ -349,36 +451,40 @@ export function TradePanel({
           </div>
           <h3 data-testid="grade">{outcome(result, t)}</h3>
           <div className="result-facts">
-            <span>{t.endPrice}</span>
-            <strong>{price(result.result.exit, instrument?.precision)}</strong>
-            <span>{result.mode === 'direction' ? t.change : 'R'}</span>
-            <strong>
-              {result.mode === 'direction'
-                ? priceDifference(result.result.exit, result.result.entry, instrument?.precision)
-                : price(result.result.r, 2)}
-            </strong>
             {result.mode === 'direction' && (
               <>
+                <span>{t.endPrice}</span>
+                <strong>{price(result.result.exit, instrument?.precision)}</strong>
+                <span>{t.change}</span>
+                <strong>{priceDifference(result.result.exit, result.result.entry, instrument?.precision)}</strong>
                 <span>%</span>
                 <strong>{price(result.result.changePct, 3)}%</strong>
               </>
             )}
             {result.mode === 'position' && (
               <>
-                <span>{t.potential}</span>
-                <strong>{price(result.result.pnl, 2)}</strong>
+                <span>{t.orderKind}</span>
+                <strong>{result.result.orderKind === 'limit' ? t.orderLimit : t.orderStop}</strong>
+                <span>{t.plannedEntry}</span>
+                <strong data-testid="result-planned-entry">{price(result.result.entry, instrument?.precision)}</strong>
+                {result.result.entryStatus === 'filled' && result.result.fillAt !== null && (
+                  <>
+                    <span>{t.actualFill}</span>
+                    <strong data-testid="result-fill-price">{price(result.result.fillPrice, instrument?.precision)}</strong>
+                    <span>{t.fillTime}</span>
+                    <time data-testid="result-fill-time" dateTime={utc(result.result.fillAt)}>{utcText(result.result.fillAt)}</time>
+                  </>
+                )}
+                {result.result.entryStatus === 'uncertain' && <strong className="result-uncertain">{t.uncertainFill}</strong>}
+                <span>{t.finishedAt}</span>
+                <time data-testid="result-end-time" dateTime={utc(result.result.end)}>{utcText(result.result.end)}</time>
+                {result.result.exit !== null && <><span>{t.endPrice}</span><strong>{price(result.result.exit, instrument?.precision)}</strong></>}
+                {result.result.r !== null && <><span>R</span><strong>{price(result.result.r, 2)}</strong></>}
+                {result.result.pnl !== null && <><span>{t.potential}</span><strong>{price(result.result.pnl, 2)}</strong></>}
               </>
             )}
           </div>
-          {result.mode === 'position' && ['mixed', 'gap', 'missing'].includes(result.result.reason) && (
-            <p className="fill-note">
-              {result.result.reason === 'mixed'
-                ? t.fillMixed
-                : result.result.reason === 'gap'
-                  ? t.fillGap
-                  : t.fillMissing}
-            </p>
-          )}
+          {positionNote && <p className="fill-note">{positionNote}</p>}
           <button
             className="action-primary"
             data-testid="next-question"
@@ -391,7 +497,7 @@ export function TradePanel({
       )}
       {s.notice && (
         <p className="error-line" role="alert">
-          {s.notice.startsWith('position-') ? t.invalidPosition : t.eligible}
+          {s.notice.startsWith('position') ? t.invalidPosition : /eligible|horizon|range/.test(s.notice) ? t.eligible : t.localError}
         </p>
       )}
       {s.mode === 'direction' && (

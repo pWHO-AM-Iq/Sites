@@ -10,11 +10,16 @@ import {
   validSettings,
 } from '../../stores/profile';
 import { Dialog, useDialogText } from './Dialog';
+import type { Mode } from '../../stores/session';
 
 export function SettingsDialog({
+  mode,
+  orderLocked,
   onClose,
   onSave,
 }: {
+  mode: Mode;
+  orderLocked: boolean;
   onClose: () => void;
   onSave: (settings: Settings) => void;
 }) {
@@ -104,17 +109,19 @@ export function SettingsDialog({
               ))}
               {numeric('history')}
               {numeric('warmup')}
-              <label>
-                {text.prediction}
-                <select
-                  value={draft.prediction}
-                  onChange={(event) => change('prediction', Number(event.target.value))}
-                >
-                  {PREDICTIONS.map((period) => (
-                    <option key={period}>{period}</option>
-                  ))}
-                </select>
-              </label>
+              {mode === 'direction' && (
+                <label>
+                  {text.prediction}
+                  <select
+                    value={draft.prediction}
+                    onChange={(event) => change('prediction', Number(event.target.value))}
+                  >
+                    {PREDICTIONS.map((period) => (
+                      <option key={period}>{period}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {numeric('questionCount')}
               <label>
                 {text.speed}
@@ -133,6 +140,7 @@ export function SettingsDialog({
                 {text.ambiguity}
                 <select
                   value={draft.ambiguity}
+                  disabled={orderLocked}
                   onChange={(event) => change('ambiguity', event.target.value as Settings['ambiguity'])}
                 >
                   <option value="ambiguous">{text.ambiguous}</option>

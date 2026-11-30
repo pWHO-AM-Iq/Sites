@@ -16,9 +16,24 @@ export interface DirectionRecord extends RecordMeta {
   readonly answerMs: number;
 }
 
-export interface PositionRecord extends RecordMeta {
+type LegacyPositionOutcome = Exclude<PositionResult['outcome'], 'expired'>;
+type LegacyPositionReason = Extract<
+  PositionResult['reason'],
+  'target' | 'stop' | 'mixed' | 'gap' | 'missing' | 'timeout'
+>;
+type PositionCore = Pick<
+  PositionResult,
+  'side' | 'entry' | 'exit' | 'at' | 'end' | 'pnl' | 'r' | 'rr' | 'maxBars'
+>;
+type LegacyPositionCore = PositionCore & { outcome: LegacyPositionOutcome; reason: LegacyPositionReason };
+type LegacyPositionResult = LegacyPositionCore &
+  Partial<Record<Exclude<keyof PositionResult, keyof LegacyPositionCore>, never>>;
+type ArchivedPositionResult = PositionResult | LegacyPositionResult;
+
+export interface PositionRecord<Result extends ArchivedPositionResult = ArchivedPositionResult>
+  extends RecordMeta {
   readonly mode: 'position';
-  readonly result: PositionResult;
+  readonly result: Result;
 }
 
 export type TrainingRecord = DirectionRecord | PositionRecord;
@@ -46,7 +61,7 @@ export function makePositionRecord(
   question: Question,
   result: PositionResult,
   recordedAt = Date.now(),
-): PositionRecord {
+): PositionRecord<PositionResult> {
   return { ...metadata(question, recordedAt), mode: 'position', result };
 }
 
@@ -138,7 +153,11 @@ export function summarizeDirection(records: readonly TrainingRecord[]): Directio
 }
 
 export interface PositionSummary {
+  orders: number;
   total: number;
+  completed: number;
+  expired: number;
+  uncertain: number;
   wins: number;
   losses: number;
   breakeven: number;
@@ -163,7 +182,8 @@ export function summarizePositions(records: readonly TrainingRecord[]): Position
   const positions = sorted(
     records.filter((record): record is PositionRecord => record.mode === 'position'),
   );
-  const outcomes = { tp: 0, sl: 0, timeout: 0, ambiguous: 0 };
+  const outcomes = { tp: 0, sl: 0, timeout: 0, ambiguous: 0, expired: 0, uncertain: 0 };
+  let fills = 0;
   let wins = 0;
   let losses = 0;
   let breakeven = 0;
@@ -179,7 +199,13 @@ export function summarizePositions(records: readonly TrainingRecord[]): Position
   let maxWinStreak = 0;
   let maxLossStreak = 0;
   for (const { result } of positions) {
+    if (result.entryStatus === 'uncertain') {
+      outcomes.uncertain += 1;
+      continue;
+    }
     outcomes[result.outcome] += 1;
+    if (result.outcome === 'expired') continue;
+    fills += 1;
     totalRR += result.rr;
     if (result.pnl === null || result.r === null) continue;
     const { pnl, r } = result;
@@ -202,7 +228,9 @@ export function summarizePositions(records: readonly TrainingRecord[]): Position
   const resolved = wins + losses + breakeven;
   return {
     ...outcomes,
-    total: positions.length,
+    orders: positions.length,
+    total: fills,
+    completed: resolved,
     wins,
     losses,
     breakeven,
@@ -211,7 +239,7 @@ export function summarizePositions(records: readonly TrainingRecord[]): Position
     avgLoss: ratio(grossLoss, losses),
     cumulativePnl,
     cumulativeR,
-    avgRR: ratio(totalRR, positions.length),
+    avgRR: ratio(totalRR, fills),
     profitFactor: ratio(grossProfit, -grossLoss),
     expectancy: ratio(cumulativePnl, resolved),
     maxDrawdown,
@@ -252,17 +280,24 @@ function parseDirection(value: unknown): DirectionResult | null {
   const correct = (choice === 'LONG' && observed === 'up') || (choice === 'SHORT' && observed === 'down');
   const scored =
     choice === 'STAY' ? 'stay' : observed === 'flat' ? 'tie' : correct ? 'correct' : 'incorrect';
+  const pctMatches = entry === 0
+    ? changePct === null
+    : changePct === 100 * (delta / Math.abs(entry)) || changePct === (100 * delta) / Math.abs(entry);
   if (
     delta !== move ||
     actual !== observed ||
     outcome !== scored ||
-    changePct !== (entry === 0 ? null : 100 * (delta / Math.abs(entry)))
+    !pctMatches
   )
     return null;
   return { choice, horizon, outcome: scored, actual: observed, entry, exit, delta, changePct, at, end };
 }
 
-function parsePosition(value: unknown): PositionResult | null {
+const pendingFields = [
+  'orderKind', 'referencePrice', 'tp', 'sl', 'entryStatus', 'fillPrice', 'fillAt', 'actualRisk',
+] as const;
+
+function parsePosition(value: unknown): ArchivedPositionResult | null {
   if (!isObject(value)) return null;
   const { side, entry, exit, outcome, reason, at, end, pnl, r, rr, maxBars } = value;
   if (
@@ -277,26 +312,61 @@ function parsePosition(value: unknown): PositionResult | null {
     !bounded(rr) ||
     rr <= 0 ||
     !positiveInteger(maxBars)
-  )
-    return null;
-  if (outcome === 'ambiguous') {
-    if (
-      exit !== null ||
-      pnl !== null ||
-      r !== null ||
-      (reason !== 'mixed' && reason !== 'gap' && reason !== 'missing')
-    )
-      return null;
-    return { side, entry, exit, outcome, reason, at, end, pnl, r, rr, maxBars };
-  }
-  if (exit === null || pnl === null || r === null || end === at || Math.sign(pnl) !== Math.sign(r))
-    return null;
-  if (
+  ) return null;
+
+  const core = { side, entry, exit, at, end, pnl, r, rr, maxBars } satisfies PositionCore;
+  const unresolved = exit === null && pnl === null && r === null;
+  const resolved =
+    exit !== null && pnl !== null && r !== null && end > at && Math.sign(pnl) === Math.sign(r);
+  const validExit =
     (outcome === 'tp' && reason === 'target') ||
     (outcome === 'sl' && (reason === 'stop' || reason === 'mixed')) ||
-    (outcome === 'timeout' && reason === 'timeout')
-  ) {
-    return { side, entry, exit, outcome, reason, at, end, pnl, r, rr, maxBars };
+    (outcome === 'timeout' && reason === 'timeout');
+  const legacyAmbiguity = outcome === 'ambiguous' &&
+    (reason === 'mixed' || reason === 'gap' || reason === 'missing');
+
+  if (!pendingFields.some((field) => Object.hasOwn(value, field))) {
+    if ((unresolved && legacyAmbiguity) || (resolved && validExit)) return { ...core, outcome, reason };
+    return null;
+  }
+
+  const { orderKind, referencePrice, tp, sl, entryStatus, fillPrice, fillAt, actualRisk } = value;
+  if (
+    (orderKind !== 'limit' && orderKind !== 'stop') ||
+    !bounded(referencePrice) || !bounded(tp) || !bounded(sl) ||
+    !nullable(fillPrice) || !nullable(actualRisk) ||
+    (fillAt !== null && (!timestamp(fillAt) || fillAt <= at || fillAt > end)) ||
+    (actualRisk !== null && actualRisk <= 0)
+  ) return null;
+  const long = side === 'LONG';
+  const risesToEntry = long === (orderKind === 'stop');
+  if (
+    (risesToEntry ? entry <= referencePrice : entry >= referencePrice) ||
+    (long ? !(tp > entry && entry > sl) : !(tp < entry && entry < sl))
+  ) return null;
+
+  const order = { ...core, orderKind, referencePrice, tp, sl, fillPrice, fillAt, actualRisk } as const;
+  const noFill = fillPrice === null && fillAt === null && actualRisk === null;
+  if (entryStatus === 'unfilled') {
+    return unresolved && noFill && end > at && outcome === 'expired' && reason === 'expired'
+      ? { ...order, entryStatus, outcome, reason } : null;
+  }
+  if (entryStatus === 'uncertain') {
+    return unresolved && noFill && outcome === 'ambiguous' && (reason === 'gap' || reason === 'missing')
+      ? { ...order, entryStatus, outcome, reason } : null;
+  }
+  if (
+    entryStatus !== 'filled' || fillPrice === null || fillAt === null ||
+    (risesToEntry ? fillPrice < entry : fillPrice > entry)
+  ) return null;
+
+  if (resolved && validExit && actualRisk !== null && r === pnl / actualRisk) {
+    return { ...order, entryStatus, outcome, reason };
+  }
+  const filledAmbiguity = outcome === 'ambiguous' &&
+    (legacyAmbiguity || reason === 'entry-gap' || reason === 'entry-mixed');
+  if (unresolved && filledAmbiguity && (actualRisk !== null || reason === 'entry-gap')) {
+    return { ...order, entryStatus, outcome, reason };
   }
   return null;
 }

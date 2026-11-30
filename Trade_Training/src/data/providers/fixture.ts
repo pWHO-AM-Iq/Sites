@@ -12,6 +12,7 @@ import {
 import { ProviderError } from './local';
 import { bucket } from './time';
 import { anyInstrument } from './random';
+import { publicHorizonLimit, validatePublicSample } from './samplePolicy';
 
 const VERSION = 'fixture-v1';
 const FIRST = Date.UTC(1975, 0, 1, 5) / 1000;
@@ -83,7 +84,7 @@ function anchors(req: SampleRequest) {
     req.warmup < 0 ||
     past > 10000 ||
     req.horizon < 1 ||
-    req.horizon > 500
+    req.horizon > publicHorizonLimit(req)
   )
     return;
   const start = req.start ?? -Infinity,
@@ -146,6 +147,7 @@ export class FixtureProvider implements MarketDataProvider {
 
   async eligible(req: SampleRequest, signal?: AbortSignal): Promise<boolean> {
     signal?.throwIfAborted();
+    validatePublicSample(req);
     if (req.symbol === '*') {
       return market.some((item) => (anchors({ ...req, symbol: item.symbol })?.size ?? 0) > 0);
     }
@@ -154,6 +156,7 @@ export class FixtureProvider implements MarketDataProvider {
 
   async random(req: SampleRequest, signal?: AbortSignal): Promise<Question> {
     signal?.throwIfAborted();
+    validatePublicSample(req);
     if (req.symbol === '*') {
       const selected = await anyInstrument(market, req, this.random.bind(this), signal);
       if (selected) return selected;
@@ -167,7 +170,7 @@ export class FixtureProvider implements MarketDataProvider {
       req.warmup < 0 ||
       count > 10000 ||
       req.horizon < 1 ||
-      req.horizon > 500
+      req.horizon > publicHorizonLimit(req)
     ) {
       throw new ProviderError('invalid_request', 'Invalid sample bounds.');
     }

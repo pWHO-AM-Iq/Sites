@@ -109,12 +109,20 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
     if (!drawablePosition(position)) return null;
     const index = this.positionIndex(position.t);
     if (index === null || index > end || index + position.width < start) return null;
+    const fill = this.confirmedFill(position);
     return {
       priceRange: {
-        minValue: Math.min(position.sl, position.entry, position.tp),
-        maxValue: Math.max(position.sl, position.entry, position.tp),
+        minValue: Math.min(position.sl, position.entry, position.tp, fill?.price ?? position.entry),
+        maxValue: Math.max(position.sl, position.entry, position.tp, fill?.price ?? position.entry),
       },
     };
+  }
+
+  private confirmedFill(position: ChartPosition) {
+    const { entryState, fillPrice, fillAt } = position;
+    if (entryState !== 'filled' || fillPrice === undefined || !Number.isFinite(fillPrice) || fillAt === undefined) return null;
+    const index = this.positionIndex(fillAt);
+    return index === null ? null : { index, price: fillPrice };
   }
 
   private at(logical: number): number | null {
@@ -168,7 +176,7 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
 
   positionHandles(width: number) {
     const position = this.state.position;
-    const geometry = position ? this.positionGeometry(position) : null;
+    const geometry = position && !position.locked ? this.positionGeometry(position) : null;
     if (!geometry) return null;
     return { x: Math.min(geometry.x2, width - 8), tp: geometry.tp, sl: geometry.sl, entry: geometry.entry };
   }
@@ -265,11 +273,26 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
       [entry, entryColor],
       [sl, DOWN],
     ] as const) {
+      ctx.setLineDash(y === entry && position.entryState !== undefined ? [5, 4] : []);
       ctx.strokeStyle = color;
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x2, y);
       ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    const fill = this.confirmedFill(position);
+    if (fill) {
+      const fillX = this.at(fill.index), fillY = this.y(fill.price);
+      if (fillX !== null && fillY !== null) {
+        const color = this.state.theme === 'dark' ? '#eac479' : '#976a28';
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(fillX, fillY);
+        ctx.lineTo(Math.max(fillX + 20, x2), fillY);
+        ctx.stroke();
+        this.handle(ctx, { x: fillX, y: fillY }, color);
+      }
     }
     if (!position.locked) {
       const handleX = Math.min(x2, width - 8);

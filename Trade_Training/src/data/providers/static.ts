@@ -15,6 +15,7 @@ import {
 import { ProviderError, requireOk } from './local';
 import { aggregatePrefix, bucket } from './time';
 import { anyInstrument } from './random';
+import { publicHorizonLimit, validatePublicSample } from './samplePolicy';
 
 interface Chunk {
   symbol: string;
@@ -248,7 +249,7 @@ export class StaticProvider implements MarketDataProvider {
       req.warmup < 0 ||
       req.horizon < 1 ||
       pastCount > 10000 ||
-      req.horizon > 500 ||
+      req.horizon > publicHorizonLimit(req) ||
       (req.start ?? -Infinity) >= (req.end ?? Infinity)
     )
       throw new ProviderError('invalid_request', 'Invalid sample bounds.');
@@ -287,6 +288,7 @@ export class StaticProvider implements MarketDataProvider {
   }
 
   async eligible(req: SampleRequest, signal?: AbortSignal): Promise<boolean> {
+    validatePublicSample(req);
     const index = await this.getIndex(signal);
     if (req.symbol === '*') {
       for (const item of index.instruments) {
@@ -329,6 +331,7 @@ export class StaticProvider implements MarketDataProvider {
   }
 
   async random(req: SampleRequest, signal?: AbortSignal): Promise<Question> {
+    validatePublicSample(req);
     if (req.symbol === '*') {
       const selected = await anyInstrument(
         await this.instruments(signal),

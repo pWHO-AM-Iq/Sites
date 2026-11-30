@@ -3,8 +3,12 @@ import { seriousFlags } from '../data/quality';
 import type { Side } from './direction';
 import { baseHorizonEnd } from './replay';
 
+export type OrderKind = 'limit' | 'stop';
+export type EntryStatus = 'filled' | 'unfilled' | 'uncertain';
+
 export interface PositionSettings {
   readonly side: Side;
+  readonly orderKind: OrderKind;
   readonly entry: number;
   readonly tp: number;
   readonly sl: number;
@@ -31,12 +35,20 @@ export interface PositionMetrics {
   readonly lossAmount: number;
 }
 
-export type PositionOutcome = 'tp' | 'sl' | 'timeout' | 'ambiguous';
-export type PositionReason = 'target' | 'stop' | 'mixed' | 'gap' | 'missing' | 'timeout';
+export type PositionOutcome = 'tp' | 'sl' | 'timeout' | 'ambiguous' | 'expired';
+export type PositionReason =
+  | 'target' | 'stop' | 'mixed' | 'gap' | 'missing' | 'timeout' | 'expired' | 'entry-gap' | 'entry-mixed';
 
 export interface PositionResult {
   readonly side: Side;
+  readonly orderKind: OrderKind;
   readonly entry: number;
+  readonly referencePrice: number;
+  readonly tp: number;
+  readonly sl: number;
+  readonly entryStatus: EntryStatus;
+  readonly fillPrice: number | null;
+  readonly fillAt: number | null;
   readonly exit: number | null;
   readonly outcome: PositionOutcome;
   readonly reason: PositionReason;
@@ -45,19 +57,22 @@ export interface PositionResult {
   readonly pnl: number | null;
   readonly r: number | null;
   readonly rr: number;
+  readonly actualRisk: number | null;
   readonly maxBars: number;
 }
 
-export function initPosition(question: Question, side: Side): PositionSettings {
-  const entry = question.anchor.c;
+export function initPosition(question: Question, side: Side, orderKind: OrderKind = 'limit'): PositionSettings {
+  const reference = question.anchor.c;
   const direction = side === 'LONG' ? 1 : -1;
-  const distance = Math.max(Math.abs(entry) * 0.003, (question.anchor.h - question.anchor.l) / 2, 1e-8);
+  const distance = Math.max(Math.abs(reference) * 0.003, (question.anchor.h - question.anchor.l) / 2, 1e-8);
+  const entry = reference + direction * distance * (orderKind === 'stop' ? 1 : -1);
   return {
     side,
+    orderKind,
     entry,
     tp: entry + direction * distance * 2,
     sl: entry - direction * distance,
-    maxBars: Math.max(1, Math.min(10, question.future.length)),
+    maxBars: Math.max(1, question.future.length),
     risk: 100,
     spread: 0,
     cost: 0,
@@ -68,16 +83,24 @@ export function initPosition(question: Question, side: Side): PositionSettings {
 export type PositionError =
   | 'position-number'
   | 'position-side'
+  | 'position-order-kind'
+  | 'position-trigger'
   | 'position-levels'
   | 'position-horizon'
   | 'position-risk'
   | 'position-cost'
   | 'position-policy';
 
-export function validatePosition(settings: PositionSettings): PositionError | null {
-  const { side, entry, tp, sl, maxBars, risk, riskPercent, equity, spread, cost, mixedHit } = settings;
+export function validatePosition(settings: PositionSettings, referencePrice?: number): PositionError | null {
+  const { side, orderKind, entry, tp, sl, maxBars, risk, riskPercent, equity, spread, cost, mixedHit } = settings;
   if (![entry, tp, sl].every(Number.isFinite)) return 'position-number';
   if (side !== 'LONG' && side !== 'SHORT') return 'position-side';
+  if (orderKind !== 'limit' && orderKind !== 'stop') return 'position-order-kind';
+  if (referencePrice !== undefined) {
+    if (!Number.isFinite(referencePrice)) return 'position-number';
+    const risesToEntry = (side === 'LONG') === (orderKind === 'stop');
+    if (risesToEntry ? entry <= referencePrice : entry >= referencePrice) return 'position-trigger';
+  }
   if (side === 'LONG' ? !(tp > entry && entry > sl) : !(tp < entry && entry < sl)) return 'position-levels';
   if (!Number.isFinite(tp - entry) || !Number.isFinite(entry - sl)) return 'position-number';
   if (!Number.isSafeInteger(maxBars) || maxBars < 1) return 'position-horizon';
@@ -142,35 +165,85 @@ export function positionMetrics(settings: PositionSettings, pip?: number | null)
 }
 
 function prepareEvaluation(question: Question, settings: PositionSettings) {
+  const referencePrice = question.anchor.c;
+  const error = validatePosition(settings, referencePrice);
+  if (error) throw new RangeError(error);
   const metrics = positionMetrics(settings);
   const { at } = question;
-  const { side, entry, maxBars, tp, sl, spread, cost, mixedHit } = settings;
+  const { side, orderKind, entry, maxBars, tp, sl, spread, cost, mixedHit } = settings;
   const horizon = baseHorizonEnd(question, maxBars);
   const direction = side === 'LONG' ? 1 : -1;
+  const risesToEntry = (side === 'LONG') === (orderKind === 'stop');
+  let fillPrice: number | null = null;
+  let fillAt: number | null = null;
+  let actualRisk: number | null = null;
   const result = (
     outcome: PositionOutcome,
     reason: PositionReason,
     end: number,
     exit: number | null,
   ): PositionResult => {
-    const pnl = exit === null ? null : (direction * (exit - entry) - spread - cost) * metrics.units;
+    const pnl = exit === null || fillPrice === null ? null : (direction * (exit - fillPrice) - spread - cost) * metrics.units;
+    const entryStatus = fillPrice !== null ? 'filled' : outcome === 'expired' ? 'unfilled' : 'uncertain';
     return {
       side,
+      orderKind,
       entry,
+      referencePrice,
+      tp,
+      sl,
+      entryStatus,
+      fillPrice,
+      fillAt,
       exit,
       outcome,
       reason,
       at,
       end,
       pnl,
-      r: pnl === null ? null : pnl / metrics.riskAmount,
+      r: pnl === null || actualRisk === null ? null : pnl / actualRisk,
       rr: metrics.rr,
+      actualRisk,
       maxBars,
     };
   };
+  const triggered = (value: number) => risesToEntry ? value >= entry : value <= entry;
   const target = (value: number) => direction * (value - tp) >= 0;
   const stop = (value: number) => direction * (value - sl) <= 0;
   let expected = at;
+  const setFill = (price: number) => {
+    fillPrice = price;
+    fillAt = expected;
+    if (target(price) || stop(price)) return false;
+    const risk = Math.abs(price - sl) * metrics.units;
+    if (!(risk > 0 && Number.isFinite(risk))) return false;
+    actualRisk = risk;
+    return true;
+  };
+  const finishMinute = (bar: Bar) =>
+    expected !== horizon ? null : fillPrice === null
+      ? result('expired', 'expired', expected, null)
+      : result('timeout', 'timeout', expected, bar.c);
+  const resolveIntraminute = (bar: Bar, enteredInside: boolean): PositionResult | null => {
+    const hitsTarget = target(side === 'LONG' ? bar.h : bar.l);
+    const hitsStop = stop(side === 'LONG' ? bar.l : bar.h);
+    if (hitsTarget && hitsStop) {
+      return mixedHit === 'stop-first'
+        ? result('sl', 'mixed', expected, sl)
+        : result('ambiguous', enteredInside ? 'entry-mixed' : 'mixed', expected, null);
+    }
+    // Along the direction that reached the trigger, an outer barrier is necessarily after entry.
+    // The opposite extreme may already have happened. A close beyond that barrier proves a return.
+    if (hitsTarget) {
+      if (enteredInside && orderKind === 'limit' && !target(bar.c)) return result('ambiguous', 'entry-mixed', expected, null);
+      return result('tp', 'target', expected, tp);
+    }
+    if (hitsStop) {
+      if (enteredInside && orderKind === 'stop' && !stop(bar.c)) return result('ambiguous', 'entry-mixed', expected, null);
+      return result('sl', 'stop', expected, sl);
+    }
+    return finishMinute(bar);
+  };
   const consume = (bar: Bar, duplicate: boolean): PositionResult | null => {
     if (bar.t !== expected) return result('ambiguous', 'gap', expected, null);
     const malformed =
@@ -183,19 +256,18 @@ function prepareEvaluation(question: Question, settings: PositionSettings) {
       bar.h < Math.max(bar.o, bar.c);
     if (malformed || duplicate) return result('ambiguous', 'missing', expected, null);
     expected = bar.end;
-    if (target(bar.o)) return result('tp', 'target', expected, bar.o);
-    if (stop(bar.o)) return result('sl', 'stop', expected, bar.o);
-    const hitsTarget = target(side === 'LONG' ? bar.h : bar.l);
-    const hitsStop = stop(side === 'LONG' ? bar.l : bar.h);
-    if (hitsTarget && hitsStop) {
-      return mixedHit === 'stop-first'
-        ? result('sl', 'mixed', expected, sl)
-        : result('ambiguous', 'mixed', expected, null);
+    if (fillPrice !== null) {
+      if (target(bar.o)) return result('tp', 'target', expected, bar.o);
+      if (stop(bar.o)) return result('sl', 'stop', expected, bar.o);
+      return resolveIntraminute(bar, false);
     }
-    if (hitsTarget) return result('tp', 'target', expected, tp);
-    if (hitsStop) return result('sl', 'stop', expected, sl);
-    if (expected === horizon) return result('timeout', 'timeout', expected, bar.c);
-    return null;
+    if (triggered(bar.o)) {
+      if (!setFill(bar.o)) return result('ambiguous', 'entry-gap', expected, null);
+      return resolveIntraminute(bar, false);
+    }
+    if (!triggered(risesToEntry ? bar.h : bar.l)) return finishMinute(bar);
+    if (!setFill(entry)) return result('ambiguous', 'entry-gap', expected, null);
+    return resolveIntraminute(bar, true);
   };
   return {
     horizon,

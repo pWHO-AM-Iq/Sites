@@ -26,6 +26,9 @@ function App() {
       <button data-testid="fixture-zoom-in" onClick={() => chart.current?.zoomIn()}>Zoom</button>
       <button data-testid="fixture-reset" onClick={() => chart.current?.resetView()}>Reset</button>
       <button data-testid="fixture-position" onClick={() => setPosition(initial)}>Position</button>
+      <button data-testid="fixture-position-wait" onClick={() => setPosition({ ...initial, locked: true, entryState: 'waiting' })}>Wait</button>
+      <button data-testid="fixture-position-future" onClick={() => setPosition({ ...initial, locked: true, entryState: 'filled',
+        fillPrice: 50000, fillAt: bars[370].end })}>Future fill</button>
       <button data-testid="fixture-dates" onClick={() => setShowDates(value => !value)}>Dates</button>
       <button data-testid="fixture-future" onClick={() => setFuturePrice(value => -value * 17)}>Change future</button>
       <button data-testid="fixture-theme" onClick={() => setTheme(value => value === 'dark' ? 'light' : 'dark')}>Theme</button>

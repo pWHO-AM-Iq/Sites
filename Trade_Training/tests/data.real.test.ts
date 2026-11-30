@@ -4,13 +4,30 @@ import { aggregatePrefix, bucket } from '../src/data/providers/time'
 import { FRAMES } from '../src/data/schema'
 
 const enabled = process.env.TRADE_REAL_DATA === '1'
-const local = new LocalProvider(process.env.TRADE_TEST_API ?? 'http://127.0.0.1:8765/api')
+const api = process.env.TRADE_TEST_API ?? 'http://127.0.0.1:8765/api'
+const local = new LocalProvider(api)
 const objects = new StaticProvider(process.env.TRADE_TEST_STATIC ?? 'http://127.0.0.1:8766/index.json')
 const start = Date.UTC(2024, 1, 5) / 1000
 const end = start + 6 * 86400
 const request = {symbol: 'EURUSD', base: 'M5' as const, history: 200, warmup: 200, horizon: 10, start, end}
 
 describe.skipIf(!enabled)('real data and static objects (local services)', () => {
+  it('reads operator access over HTTP and applies it to real position samples', async () => {
+    const plain = await fetch(api + '/access')
+    expect(plain.ok).toBe(true)
+    const access = await plain.json()
+    const otherPlan = access.subscription === 'free' ? 'paid' : 'free'
+    const forged = await fetch(api + '/access?plan=' + otherPlan, {headers: {'X-Subscription': otherPlan}})
+    expect(await forged.json()).toEqual(access)
+    const req = {...request, purpose: 'position' as const, horizon: access.position.freeBars}
+    expect((await local.random(req)).future).toHaveLength(access.position.freeBars)
+    const notAllowed = access.subscription === 'free' ? req.horizon + 1 : access.position.paidMaxBars + 1
+    await expect(local.eligible({...req, horizon: notAllowed}))
+      .rejects.toMatchObject({code: 'position_horizon_not_allowed'})
+    const spoofed = {...req, subscription: otherPlan}
+    await expect(local.random(spoofed)).rejects.toMatchObject({code: 'operator_controls_forbidden'})
+  }, 30000)
+
   it('reads the published master and all sixteen frames across all sixty-six real symbols', async () => {
     const symbols = await local.instruments()
     expect(symbols).toHaveLength(66)

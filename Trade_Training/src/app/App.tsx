@@ -25,7 +25,6 @@ import { Header, DrawingRail, IconButton } from '../components/Toolbar';
 import { TradePanel, outcome } from '../components/TradePanel';
 import { price, priceDifference } from '../components/prices';
 import { Advertising } from '../components/Advertising';
-import { localAccess } from './subscription';
 import { getProvider } from '../data/providers';
 import {
   TrainingChart,
@@ -40,7 +39,7 @@ import { useChartBars } from '../hooks/useChartBars';
 import { useIndicators } from '../hooks/useIndicators';
 import { copy } from '../i18n/workspace';
 import { useProfile, type Settings } from '../stores/profile';
-import { frameEligible, useSession } from '../stores/session';
+import { frameEligible, questionHorizon, revealedPositionFill, useSession } from '../stores/session';
 import '../styles/workspace.css';
 
 const quick: Frame[] = ['M1', 'M5', 'M15', 'H1', 'H4', 'D1'];
@@ -99,6 +98,9 @@ export default function App() {
   const viewPrefetch = useRef<{ timer?: number; abort?: AbortController }>({});
   const symbol = q?.symbol ?? settings.symbol;
   const instrument = s.instruments.find((i) => i.symbol === symbol);
+  const sampleHorizon = questionHorizon(s.mode, s.access, settings.prediction);
+  const fill = revealedPositionFill(s);
+  const fillTime = fill?.at;
   const historyCount =
     settings.history +
     Math.max(settings.warmup, ...profile.indicators.filter((i) => i.enabled).map(indicatorWarmup));
@@ -221,7 +223,8 @@ export default function App() {
             next.warmup,
             ...profile.indicators.filter((i) => i.enabled).map(indicatorWarmup),
           ),
-          horizon: next.prediction,
+          purpose: s.mode,
+          horizon: questionHorizon(s.mode, s.access, next.prediction),
           start,
           end,
         },
@@ -239,7 +242,7 @@ export default function App() {
       [
         x.symbol,
         x.baseFrame,
-        x.prediction,
+        questionHorizon(s.mode, s.access, x.prediction),
         x.history,
         x.warmup,
         x.sampleStart,
@@ -251,6 +254,7 @@ export default function App() {
       profile.updateSettings(next);
       open(null);
       if (reset) void s.load(true);
+      else if (next.ambiguity !== settings.ambiguity) s.setPosition({ mixedHit: next.ambiguity });
     };
     if (reset) void ifEligible(next, apply);
     else apply();
@@ -283,13 +287,18 @@ export default function App() {
               shape: 'arrowUp',
             },
           ];
+    if (fillTime !== undefined) {
+      const time = at(fillTime);
+      if (time !== undefined)
+        out.push({ t: time, text: t.filledOrder, color: '#64c9a3', position: 'belowBar', shape: 'circle' });
+    }
     if (s.phase === 'result' && s.pending) {
       const end = at(s.pending.result.end);
       if (end !== undefined)
         out.push({ t: end, text: t.replayPoint, color: '#9caed0', position: 'aboveBar', shape: 'circle' });
     }
     return out;
-  }, [bars, q, s.chosen, s.phase, s.pending, t]);
+  }, [bars, q, s.chosen, s.phase, s.pending, fillTime, t]);
   const hidden = settings.hideTime && s.phase !== 'result';
   const shownName = instrument?.name || symbol;
   const last = bars.at(-1),
@@ -387,7 +396,7 @@ export default function App() {
                 >
                   {FRAMES.map((f) => {
                     const disabled =
-                      !!instrument && !frameEligible(instrument, f, historyCount + settings.prediction);
+                      !!instrument && !frameEligible(instrument, f, historyCount + sampleHorizon);
                     return (
                       <option key={f} disabled={disabled} value={f}>
                         {f}
@@ -485,6 +494,9 @@ export default function App() {
                           sl: s.position.sl,
                           width: s.width,
                           locked: s.phase !== 'decision',
+                          entryState: fill ? 'filled' : s.phase === 'decision' ? 'planned' : 'waiting',
+                          fillAt: fill?.at,
+                          fillPrice: fill?.price,
                         }
                       : null
                   }
@@ -625,14 +637,15 @@ export default function App() {
             </a>
           </span>
         </footer>
-        <Advertising access={localAccess} />
+        <Advertising access={s.access} />
         {profile.persistenceError && <div role="alert">{t.noPersist}</div>}
       </main>
       <Suspense fallback={null}>
         {dialog === 'symbols' && (
           <SymbolDialog
             instruments={s.instruments}
-            settings={settings}
+            settings={{ ...settings, prediction: sampleHorizon }}
+            purpose={s.mode}
             onClose={() => open(null)}
             onSelect={(selected) => {
               const apply = () => {
@@ -645,7 +658,14 @@ export default function App() {
             }}
           />
         )}
-        {dialog === 'settings' && <SettingsDialog onClose={() => open(null)} onSave={changeSettings} />}
+        {dialog === 'settings' && (
+          <SettingsDialog
+            mode={s.mode}
+            orderLocked={s.mode === 'position' && s.phase !== 'decision'}
+            onClose={() => open(null)}
+            onSave={changeSettings}
+          />
+        )}
         {dialog === 'statistics' && <StatisticsDialog onClose={() => open(null)} />}
         {dialog === 'indicators' && <IndicatorsDialog onClose={() => open(null)} />}
       </Suspense>

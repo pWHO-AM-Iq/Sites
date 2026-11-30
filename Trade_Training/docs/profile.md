@@ -6,6 +6,12 @@ The application hydrates the profile before the first question. Each change read
 
 The results dialog exports a version 1 JSON document with a source field. Imports validate the schema, source and every record before merging by ID. If an ID already exists, the stored record is kept. Early untagged exports cannot identify synthetic results reliably, so import requires a file with the matching source field.
 
+Version 1 backups from the earlier immediate-entry model remain readable. The current backup records pending order type, requested entry and observed fill separately. Statistics count all orders as submissions and show expired orders and orders with unknown fill status separately. Only positions with a realized result affect wins, losses, cumulative P/L, R, profit factor and drawdown.
+
+Ordinary HTTP cache clearing leaves IndexedDB history intact. Deleting the site's stored data or IndexedDB removes the local history, settings, indicators and favorites. Another browser, profile, device or origin has its own history. Export results as JSON before clearing site data, then import the file in the matching data-source mode to restore or move the results. The export contains results only.
+
+Current history stays in the browser for both access tiers. Account-linked subscriber history would require a future authenticated service, explicit storage and retention rules, and an import path from existing local data.
+
 Date inputs use UTC calendar dates and include the selected end day. Instrument availability checks the catalog for coverage and the minimum number of required candles. The provider checks the sampled interval for gaps and data quality before starting training. The catalog summary cannot determine whether every interval inside the selected dates is usable.
 
 Japanese is the default language and dark is the default theme. Both can be changed from Settings.

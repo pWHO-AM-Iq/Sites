@@ -28,6 +28,9 @@ export interface ChartPosition {
   sl: number;
   width: number;
   locked?: boolean;
+  entryState?: 'planned' | 'waiting' | 'filled';
+  fillPrice?: number;
+  fillAt?: number;
 }
 
 export interface ChartMarker {

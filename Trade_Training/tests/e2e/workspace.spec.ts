@@ -104,12 +104,17 @@ test('position validates numeric levels and locks the overlay at confirmation', 
   await expect(page.getByTestId('confirm-position')).toBeEnabled()
   await page.getByTestId('confirm-position').click()
   await expect(chart(page)).toHaveAttribute('data-position', 'locked')
+  await page.getByTestId('settings').click()
+  const settings = page.getByRole('dialog', { name: '設定' })
+  await expect(settings.getByLabel('予測本数')).toHaveCount(0)
+  await expect(settings.getByLabel('同じ1分足内でTPとSLに到達した場合')).toBeDisabled()
+  await settings.getByRole('button', { name: '閉じる', exact: true }).click()
   await finishReplay(page)
   await expect(chart(page)).toHaveAttribute('data-position', 'locked')
   await page.getByTestId('nav-stats').click()
   const stats = page.getByRole('dialog', { name: '成績' })
   await stats.getByRole('button', { name: 'ポジション', exact: true }).click()
-  await expect(stats.getByText('取引数', { exact: true }).locator('..').locator('dd')).toHaveText('1')
+  await expect(stats.getByText('注文数', { exact: true }).locator('..').locator('dd')).toHaveText('1')
 })
 
 test('chart responds to wheel zoom, horizontal drag, and chart drawing', async ({ page }) => {

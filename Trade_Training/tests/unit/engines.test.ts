@@ -18,11 +18,15 @@ function question(future: Bar[], base: Frame = "M1"): Question {
 }
 
 const settings: PositionSettings = {
-  side: "LONG", entry: 100, tp: 104, sl: 98, maxBars: 3,
+  side: "LONG", orderKind: "limit", entry: 100, tp: 104, sl: 98, maxBars: 3,
   risk: 100, spread: 0, cost: 0, mixedHit: "ambiguous",
 };
 const closes = (prices: number[]) => prices.map((price, index) => minute(600 + index * 60, price));
 const q = question(closes([102, 99, 100, 101, 105]));
+const withReference = (question: Question, value: number): Question => ({
+  ...question, anchor: minute(question.anchor.t, value),
+});
+const positionQ = withReference(q, 101);
 
 describe("Direction Training", () => {
   it("uses the indicated existing candle, including after a market gap", () => {
@@ -50,7 +54,7 @@ describe("Direction Training", () => {
 
 describe("Position Training", () => {
   it("validates both sides and calculates distance, percent, pips and net simulated amounts", () => {
-    expect(initPosition(q, "LONG")).toMatchObject({ entry: 100, mixedHit: "ambiguous" });
+    expect(initPosition(q, "LONG")).toMatchObject({ orderKind: "limit", entry: 99.7, mixedHit: "ambiguous" });
     expect(positionMetrics(initPosition(q, "SHORT")).rr).toBeCloseTo(2);
     expect(validatePosition({ ...settings, tp: 99 })).toBe("position-levels");
     expect(validatePosition({ ...settings, side: "SHORT" })).toBe("position-levels");
@@ -62,67 +66,116 @@ describe("Position Training", () => {
       riskAmount: 100, units: 50, profit: 175, lossAmount: 125,
     });
     expect(positionMetrics(settings, null).gainPips).toBeNull();
+    expect(validatePosition(settings, 101)).toBeNull();
+    expect(validatePosition(settings, 100)).toBe("position-trigger");
+    expect(validatePosition(settings, 99)).toBe("position-trigger");
   });
 
-  it("uses actual M1 order for target and stop, including a short position", () => {
-    const first = minute(600, 101, 100, 103, 99);
-    const second = minute(660, 103, 101, 104, 99);
-    const afterHit = minute(720, 96);
-    expect(evaluatePosition(q, settings, [second, afterHit, first])).toMatchObject({
-      outcome: "tp", reason: "target", end: 720, exit: 104, pnl: 200, r: 2,
+  it.each([
+    ["LONG", "limit", 98], ["LONG", "stop", 102], ["SHORT", "limit", 102], ["SHORT", "stop", 98],
+  ] as const)("fills %s %s only at the proper trigger direction", (side, orderKind, entry) => {
+    const direction = side === "LONG" ? 1 : -1;
+    const tp = entry + direction * 4;
+    const sl = entry - direction * 4;
+    const config = { ...settings, side, orderKind, entry, tp, sl };
+    expect(validatePosition(config, 100)).toBeNull();
+    expect(validatePosition({ ...config, entry: 100 }, 100)).toBe("position-trigger");
+    expect(validatePosition({ ...config, entry: 200 - entry }, 100)).toBe("position-trigger");
+    expect(validatePosition(initPosition(q, side, orderKind), 100)).toBeNull();
+    const enter = minute(600, entry, 100);
+    const exit = minute(660, tp, entry);
+    expect(evaluatePosition(q, config, [exit, enter])).toMatchObject({
+      orderKind, referencePrice: 100, entry, tp, sl, fillPrice: entry, fillAt: 660, entryStatus: "filled",
+      outcome: "tp", reason: "target", end: 720, exit: tp, pnl: 100, actualRisk: 100, r: 1,
     });
-    expect(evaluatePosition(q, settings, [minute(600, 99, 100, 101, 98)])).toMatchObject({
-      outcome: "sl", exit: 98, pnl: -100, r: -1,
-    });
-    const short: PositionSettings = { ...settings, side: "SHORT", tp: 96, sl: 102 };
-    expect(evaluatePosition(q, short, [minute(600, 97, 100, 101, 96)])).toMatchObject({ outcome: "tp", exit: 96, pnl: 200 });
-    expect(evaluatePosition(q, short, [minute(600, 101, 100, 102, 99)])).toMatchObject({ outcome: "sl", exit: 102, pnl: -100 });
   });
 
-  it("applies bid-based observed open before ambiguous intrabar order and subtracts round trip costs", () => {
-    const both = minute(600, 101, 100, 105, 97);
-    expect(evaluatePosition(q, settings, [both])).toMatchObject({ outcome: "ambiguous", reason: "mixed", exit: null, r: null });
-    expect(evaluatePosition(q, { ...settings, mixedHit: "stop-first", spread: 0.25, cost: 0.25 }, [both])).toMatchObject({
+  it("ignores prefill exits and distinguishes expiry from holding timeout at the same cap", () => {
+    const first = minute(600, 105, 101);
+    const second = minute(660, 101, 105);
+    expect(evaluatePosition(positionQ, settings, [first, second, minute(720, 105, 101), minute(780, 100)])).toMatchObject({
+      outcome: "expired", reason: "expired", end: 780, maxBars: 3, entryStatus: "unfilled",
+      fillAt: null, fillPrice: null, exit: null, pnl: null, r: null,
+    });
+    expect(evaluatePosition(positionQ, settings, [first, second, minute(720, 101, 101, 101, 100), minute(780, 104)])).toMatchObject({
+      outcome: "timeout", reason: "timeout", end: 780, fillAt: 780, maxBars: 3, entryStatus: "filled", exit: 101, pnl: 50,
+    });
+    const stopOrder = { ...settings, orderKind: "stop" as const, entry: 102, tp: 104, sl: 98 };
+    expect(evaluatePosition(positionQ, stopOrder, [minute(600, 97, 101), minute(660, 101, 97), minute(720, 101)])).toMatchObject({
+      outcome: "expired", entryStatus: "unfilled",
+    });
+  });
+
+  it("reports ambiguous post-entry order when an opposite extreme could have occurred before trigger", () => {
+    const ambiguous = evaluatePosition(positionQ, settings, [minute(600, 101, 101, 104, 99)]);
+    expect(ambiguous).toMatchObject({ outcome: "ambiguous", reason: "entry-mixed", fillAt: 660, fillPrice: 100, exit: null, r: null });
+    expect(evaluatePosition(positionQ, settings, [minute(600, 104, 101, 104, 99)])).toMatchObject({ outcome: "tp", exit: 104 });
+    expect(evaluatePosition(positionQ, settings, [minute(600, 100, 101, 101, 98)])).toMatchObject({ outcome: "sl", exit: 98 });
+    const stopOrder = { ...settings, orderKind: "stop" as const, entry: 102, tp: 104, sl: 98 };
+    expect(evaluatePosition(positionQ, stopOrder, [minute(600, 101, 101, 103, 98)])).toMatchObject({ outcome: "ambiguous", reason: "entry-mixed" });
+    expect(evaluatePosition(positionQ, stopOrder, [minute(600, 98, 101, 103, 98)])).toMatchObject({ outcome: "sl" });
+    const both = minute(600, 101, 101, 105, 97);
+    expect(evaluatePosition(positionQ, settings, [both])).toMatchObject({ outcome: "ambiguous", reason: "entry-mixed", entryStatus: "filled" });
+    expect(evaluatePosition(positionQ, { ...settings, mixedHit: "stop-first", spread: 0.25, cost: 0.25 }, [both])).toMatchObject({
       outcome: "sl", reason: "mixed", exit: 98, pnl: -125, r: -1.25,
     });
-    const openedThroughStop = [minute(600, 100), minute(660, 100, 96, 106, 96)];
-    expect(evaluatePosition(q, settings, openedThroughStop)).toMatchObject({ outcome: "sl", exit: 96, pnl: -200 });
-    expect(evaluatePosition(q, settings, [minute(600, 101, 106, 107, 97)])).toMatchObject({ outcome: "tp", exit: 106 });
+  });
+
+  it("prices observed opening gaps and computes actual risk without resizing the locked order", () => {
+    const fees = { ...settings, spread: 0.25, cost: 0.25 };
+    expect(evaluatePosition(positionQ, fees, [minute(600, 99), minute(660, 104, 101)])).toMatchObject({
+      outcome: "tp", fillPrice: 99, fillAt: 660, exit: 104, actualRisk: 50, pnl: 225, r: 4.5,
+    });
+    expect(evaluatePosition(positionQ, settings, [minute(600, 100), minute(660, 100, 96, 106, 96)])).toMatchObject({
+      outcome: "sl", exit: 96, pnl: -200, r: -2,
+    });
+    expect(evaluatePosition(positionQ, settings, [minute(600, 98)])).toMatchObject({
+      outcome: "ambiguous", reason: "entry-gap", fillPrice: 98, actualRisk: null, exit: null,
+    });
+    const stopOrder = { ...settings, orderKind: "stop" as const, entry: 102, tp: 104, sl: 98 };
+    expect(evaluatePosition(positionQ, stopOrder, [minute(600, 105)])).toMatchObject({
+      outcome: "ambiguous", reason: "entry-gap", fillPrice: 105, actualRisk: null, pnl: null,
+    });
+    expect(evaluatePosition(withReference(q, -10), { ...settings, side: "SHORT", orderKind: "stop", entry: -12, tp: -16, sl: -8 },
+      [minute(600, -13), minute(660, -16, -13)])).toMatchObject({ outcome: "tp", fillPrice: -13, actualRisk: 125, pnl: 75, r: 0.6 });
   });
 
   it("times out at the last selected base bar close; gaps, invalid and missing minutes stay uncertain", () => {
-    const base = question([{ ...minute(600, 140), end: 900 }, { ...minute(900, 140), end: 1200 }], "M5");
-    const history = [minute(600, 101), minute(660, 101), minute(720, 101), minute(780, 100), minute(840, 102)];
+    const base = withReference(question([{ ...minute(600, 140), end: 900 }, { ...minute(900, 140), end: 1200 }], "M5"), 101);
+    const history = [minute(600, 101, 100), minute(660, 101), minute(720, 101), minute(780, 100), minute(840, 102)];
     expect(evaluatePosition(base, { ...settings, maxBars: 1 }, [...history, minute(900, 105)])).toMatchObject({
       outcome: "timeout", end: 900, exit: 102, pnl: 100,
     });
     expect(evaluatePosition(base, { ...settings, maxBars: 1 }, [history[0], ...history.slice(2)])).toMatchObject({
-      outcome: "ambiguous", reason: "gap", end: 660, exit: null,
+      outcome: "ambiguous", reason: "gap", end: 660, exit: null, entryStatus: "filled", fillAt: 660,
     });
     expect(evaluatePosition(base, { ...settings, maxBars: 1 }, [history[0]])).toMatchObject({
       outcome: "ambiguous", reason: "missing", end: 660, pnl: null,
     });
-    expect(evaluatePosition(q, settings, [{ ...minute(600, 105), flags: 1 << 5 }])).toMatchObject({
+    expect(evaluatePosition(positionQ, settings, [{ ...minute(600, 105), flags: 1 << 5 }])).toMatchObject({
+      outcome: "ambiguous", reason: "missing", end: 600, entryStatus: "uncertain",
+    });
+    expect(evaluatePosition(positionQ, settings, [minute(600, 105), minute(600, 99)])).toMatchObject({
       outcome: "ambiguous", reason: "missing", end: 600,
     });
-    expect(evaluatePosition(q, settings, [minute(600, 105), minute(600, 99)])).toMatchObject({
-      outcome: "ambiguous", reason: "missing", end: 600,
+    expect(evaluatePosition(positionQ, settings, [minute(600, 101), minute(720, 100)])).toMatchObject({
+      outcome: "ambiguous", reason: "gap", end: 660, entryStatus: "uncertain", fillAt: null,
     });
   });
 
   it("streams the same answers across chunk boundaries and returns without reading after a hit", async () => {
-    const bars = [minute(600, 101), minute(660, 103, 102, 104, 99), minute(720, 97)];
+    const bars = [minute(600, 101), minute(660, 104, 101, 104, 100), minute(720, 97)];
     async function* pages(): AsyncIterable<MinutePage> {
       yield { start: 600, end: 660, bars: bars.slice(0, 1) };
       yield { start: 660, end: 720, bars: bars.slice(1, 2) };
       throw new Error("The resolved simulation must stop reading");
     }
-    expect(await evaluatePositionPages(q, settings, pages())).toEqual(evaluatePosition(q, settings, bars));
+    expect(await evaluatePositionPages(positionQ, settings, pages())).toEqual(evaluatePosition(positionQ, settings, bars));
   });
 
   it("preserves both ordinary missing intervals and weekend gaps when stream pages change", async () => {
     for (const resume of [720, 600 + 3 * 86400]) {
-      const local = question([minute(600, 100), minute(resume, 107)]);
+      const local = withReference(question([minute(600, 100), minute(resume, 107)]), 101);
       const bars = [minute(600, 100), minute(resume, 107)];
       async function* pages(): AsyncIterable<MinutePage> {
         yield { start: 600, end: 660, bars: [bars[0]] };
@@ -228,13 +281,16 @@ describe("Training records and statistics", () => {
   });
 
   it("tracks P/L, realized equity drawdown and PF without counting unresolved trades in realized averages", () => {
-    const target = evaluatePosition(q, settings, [minute(600, 104)]);
-    const stop = evaluatePosition(q, settings, [minute(600, 98)]);
-    const flat = evaluatePosition(q, { ...settings, maxBars: 1 }, [minute(600, 100)]);
-    const missing = evaluatePosition(q, settings, []);
-    const records = [target, stop, missing, stop, target, flat].map((result, index) => makePositionRecord(q, result, index + 1));
+    const target = evaluatePosition(positionQ, settings, [minute(600, 104, 100)]);
+    const stop = evaluatePosition(positionQ, settings, [minute(600, 98, 100)]);
+    const flat = evaluatePosition(positionQ, { ...settings, maxBars: 1 }, [minute(600, 100)]);
+    const missing = evaluatePosition(positionQ, settings, []);
+    const expired = evaluatePosition(positionQ, { ...settings, maxBars: 1 }, [minute(600, 101)]);
+    const mixed = evaluatePosition(positionQ, settings, [minute(600, 101, 101, 105, 97)]);
+    const records = [target, stop, missing, expired, mixed, stop, target, flat].map((result, index) => makePositionRecord(q, result, index + 1));
     expect(summarizePositions(records)).toMatchObject({
-      total: 6, wins: 2, losses: 2, breakeven: 1, winRate: 0.4, avgProfit: 200, avgLoss: -100,
+      orders: 8, total: 6, completed: 5, expired: 1, uncertain: 1,
+      wins: 2, losses: 2, breakeven: 1, winRate: 0.4, avgProfit: 200, avgLoss: -100,
       cumulativePnl: 200, cumulativeR: 2, avgRR: 2, profitFactor: 2, expectancy: 40,
       maxDrawdown: 200, maxWinStreak: 1, maxLossStreak: 2, tp: 2, sl: 2, timeout: 1, ambiguous: 1,
     });
@@ -244,7 +300,7 @@ describe("Training records and statistics", () => {
 
   it("round-trips versioned data, sanitizes unrelated properties, deduplicates IDs and rejects malformed payloads", () => {
     const direction = makeDirectionRecord(q, gradeDirection(q, "STAY", 1), 500, 1);
-    const position = makePositionRecord(q, evaluatePosition(q, settings, []), 2);
+    const position = makePositionRecord(positionQ, evaluatePosition(positionQ, settings, []), 2);
     expect(importRecords(exportRecords([position, direction, direction]))).toEqual([direction, position]);
     expect(mergeRecords([direction], [{ ...direction, answerMs: 100 }, position])).toEqual([direction, position]);
     expect(parseRecord({ ...direction, hidden: "irrelevant" })).toEqual(direction);

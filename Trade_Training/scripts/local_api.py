@@ -22,6 +22,11 @@ from marketdata.query import Catalog, DEFAULT_FRAMES
 from marketdata.query.sampling import EPOCH, MICROSECOND, _anchor, _lower_bound, _pieces, _row_groups
 from marketdata.reporting import instrument
 
+if __package__:
+    from .training_access import AccessError, local_training_access, position_horizon
+else:
+    from training_access import AccessError, local_training_access, position_horizon
+
 EXCLUDED = ("conflicting_timestamp", "incomplete", "large_price_jump")
 FLAGS = (
     "incomplete", "missing_source_minutes", "partial_coverage", "gap_before", "calendar_unknown",
@@ -165,6 +170,7 @@ class LocalData:
     def __init__(self, data_root, index):
         self.catalog = SnapshotCatalog(data_root)
         self.index = Path(index)
+        self.access = local_training_access()
         self.revision = None
         self.instruments = {}
         self.periods_by_series = {}
@@ -278,9 +284,10 @@ class LocalData:
         return self.missing_files_and_gaps(symbol, self.version)
 
     def sample_options(self, payload):
+        permitted = position_horizon(payload, self.access)
         symbol, frame = self.checked(payload)
         past = whole(payload.get("history"), 1, 5000) + whole(payload.get("warmup", 0), 0, 5000)
-        future = whole(payload.get("horizon"), 1, 500)
+        future = permitted if permitted is not None else whole(payload.get("horizon"), 1, 500)
         start = ts(payload["start"]) if payload.get("start") is not None else None
         end = ts(payload["end"]) if payload.get("end") is not None else None
         if start and end and end <= start:
@@ -418,6 +425,11 @@ def main():
         def handle_api(self):
             parsed = urlsplit(self.path)
             try:
+                if parsed.path == "/api/access":
+                    if self.command != "GET":
+                        raise APIError(405, "method_not_allowed", "This endpoint requires GET.")
+                    self.send_json(200, service.access)
+                    return
                 service.refresh()
                 if parsed.path == "/api/instruments" and self.command == "GET":
                     self.send_json(200, {"version": service.version, "instruments": list(service.instruments.values())})
@@ -444,6 +456,9 @@ def main():
                 self.send_json(200, route(fields))
             except APIError as exc:
                 self.send_json(exc.status, {"code": exc.code, "message": str(exc)})
+            except AccessError as exc:
+                self.send_json(422 if exc.code == "position_horizon_not_allowed" else 400,
+                               {"code": exc.code, "message": str(exc)})
             except (KeyError, TypeError, ValueError) as exc:
                 self.send_json(400, {"code": "invalid_request", "message": str(exc)})
             except (BrokenPipeError, ConnectionResetError):
@@ -471,7 +486,7 @@ def main():
                 pass
 
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
-        print(f"Trade Training data API http://127.0.0.1:{args.port}/api/instruments ({len(service.instruments)} symbols)", flush=True)
+        print(f"Trade Training data API http://127.0.0.1:{server.server_port}/api/instruments ({len(service.instruments)} symbols)", flush=True)
         server.serve_forever()
 
 

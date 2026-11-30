@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getProvider } from '../../data/providers';
 import type { Instrument } from '../../data/schema';
+import type { Mode } from '../../stores/session';
 import { indicatorWarmup } from '../../engines/indicators';
 import { type Settings, useProfile } from '../../stores/profile';
 import { Dialog, useDialogText } from './Dialog';
@@ -37,11 +38,13 @@ const assetLabels: Record<string, DialogTextKey> = {
 export function SymbolDialog({
   instruments,
   settings,
+  purpose,
   onSelect,
   onClose,
 }: {
   instruments: readonly Instrument[];
   settings: Settings;
+  purpose: Mode;
   onSelect: (symbol: string) => void;
   onClose: () => void;
 }) {
@@ -93,6 +96,7 @@ export function SymbolDialog({
             base: settings.baseFrame,
             history: settings.history,
             warmup,
+            purpose,
             horizon: settings.prediction,
             start: settings.sampleStart
               ? Date.parse(settings.sampleStart + 'T00:00:00Z') / 1000

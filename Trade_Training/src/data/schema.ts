@@ -70,6 +70,7 @@ export interface SampleRequest {
   history: number;
   warmup: number;
   horizon: number;
+  purpose?: 'direction' | 'position';
   start?: number;
   end?: number;
   exclude?: string[];

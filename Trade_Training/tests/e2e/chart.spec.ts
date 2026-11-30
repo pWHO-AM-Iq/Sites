@@ -88,6 +88,18 @@ test('future marker and indicator mutations do not affect the OHLC, plot scale, 
   await expect(chart(page)).toHaveClass(/training-chart--light/);
 });
 
+test('a fill beyond visible bars leaves the locked order and price scale unchanged', async ({ page }) => {
+  await openFixture(page);
+  await page.getByTestId('fixture-position-wait').click();
+  await expect(chart(page)).toHaveAttribute('data-position', 'locked');
+  await expect(canvas(page)).not.toHaveAttribute('data-handle-tp-y', /.+/);
+  const before = await chart(page).screenshot();
+  const priceMax = await attribute(canvas(page), 'price-max');
+  await page.getByTestId('fixture-position-future').click();
+  await expect.poll(() => attribute(canvas(page), 'price-max')).toEqual(priceMax);
+  expect((await chart(page).screenshot()).equals(before)).toBe(true);
+});
+
 test('drags TP, SL and position width on the canvas with mouse and touch', async ({ page, browser }) => {
   await openFixture(page);
   const launch = async (p: Page) => {
@@ -163,6 +175,12 @@ test('workbench wires its drawing tools and position inputs to the chart', async
   await page.getByTestId('mode-position').click();
   await page.getByTestId('confirm-change').click();
   await expect(page.getByTestId('workbench')).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('fixed-position-horizon')).toContainText('100');
+  await expect(page.getByTestId('input-max-bars')).toHaveCount(0);
+  await page.getByTestId('order-stop').click();
+  await expect(page.getByTestId('order-stop')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('order-limit').click();
+  await expect(page.getByTestId('order-limit')).toHaveAttribute('aria-pressed', 'true');
   const tp = page.getByTestId('input-tp');
   await expect(tp).toBeVisible();
   await expect(canvas(page)).toHaveAttribute('data-handle-tp-y', /[0-9]/);
@@ -175,4 +193,67 @@ test('workbench wires its drawing tools and position inputs to the chart', async
   await page.mouse.move(x, y - 21, { steps: 9 });
   await page.mouse.up();
   await expect.poll(async () => Number(await tp.inputValue())).toBeGreaterThan(old);
+  await page.getByTestId('confirm-position').click();
+  await expect(page.getByTestId('workbench')).toHaveAttribute('data-phase', 'replay');
+  await expect(page.getByTestId('position-entry-status')).toHaveAttribute('data-state', 'waiting');
+  await expect(page.getByTestId('position-bars-progress')).toHaveText('0 / 100');
+  await expect(page.getByTestId('revealed-fill-price')).toHaveCount(0);
+  await expect(page.getByTestId('result-fill-time')).toHaveCount(0);
+  await expect(tp).toHaveCount(0);
+  await expect(chart(page)).toHaveAttribute('data-position', 'locked');
+  await expect(canvas(page)).not.toHaveAttribute('data-handle-tp-y', /.+/);
+  const lockedBox = await plot(page);
+  await page.getByTestId('tool-horizontal').click();
+  await page.mouse.click(lockedBox.x + lockedBox.w * .4, lockedBox.y + lockedBox.h * .4);
+  await expect(chart(page)).toHaveAttribute('data-drawing-count', '1');
+  await page.getByTestId('replay-step').click();
+  await expect.poll(() => page.evaluate(() =>
+    document.querySelector('[data-testid="workbench"]')?.getAttribute('data-phase') === 'result' ||
+    document.querySelector('[data-testid="position-bars-progress"]')?.textContent === '1 / 100',
+  )).toBe(true);
+});
+
+test('workbench reveals the fill only after its M1 and separates expiry from a filled time exit', async ({ page }) => {
+  await page.goto('/?provider=fixture');
+  const workbench = page.getByTestId('workbench');
+  const ready = () => expect(workbench).toHaveAttribute('data-ready', 'true');
+  await ready();
+  await page.getByTestId('mode-position').click();
+  await page.getByTestId('confirm-change').click();
+  await ready();
+
+  const plan = async (entry: number) => {
+    await page.getByTestId('input-entry').fill(String(entry));
+    await page.getByTestId('input-tp').fill(String(entry + 0.2));
+    await page.getByTestId('input-sl').fill(String(entry - 0.2));
+    await page.getByTestId('confirm-position').click();
+    await expect(workbench).toHaveAttribute('data-phase', 'replay');
+    await expect(page.getByTestId('position-entry-status')).toHaveAttribute('data-state', 'waiting');
+    await expect(page.getByTestId('revealed-fill-price')).toHaveCount(0);
+  };
+
+  const reference = Number((await page.getByTestId('decision-price').textContent())?.replaceAll(',', ''));
+  // The synthetic M1 includes a small range below its opening price.
+  await plan(reference - 0.000001);
+  await page.getByTestId('replay-step').click();
+  await expect(page.getByTestId('position-entry-status')).toHaveAttribute('data-state', 'filled');
+  await expect(page.getByTestId('revealed-fill-price')).toBeVisible();
+  await expect(page.getByTestId('result-fill-time')).toHaveCount(0);
+  await page.getByTestId('replay-end').click();
+  await expect(page.getByTestId('grade')).toHaveText(/約定後の時間切れ|Time exit after fill/);
+  await expect(page.getByTestId('result-planned-entry')).toBeVisible();
+  await expect(page.getByTestId('result-fill-price')).toBeVisible();
+  await expect(page.getByTestId('result-fill-time')).toHaveAttribute('datetime', /T.*Z$/);
+
+  await page.getByTestId('next-question').click();
+  await ready();
+  const orderAt = Number(await workbench.getAttribute('data-cutoff'));
+  await plan(0.5);
+  await page.getByTestId('replay-end').click();
+  await expect(page.getByTestId('grade')).toHaveText(/未約定で失効|Expired without a fill/);
+  await expect(page.getByTestId('result-fill-price')).toHaveCount(0);
+  await expect(page.getByTestId('result-fill-time')).toHaveCount(0);
+  await expect(page.getByTestId('result-end-time')).toHaveAttribute('datetime', /T.*Z$/);
+  await expect(workbench).toHaveAttribute('data-cutoff', String(orderAt + 100 * 300));
+  await expect(page.getByTestId('replay-step')).toHaveCount(0);
 });

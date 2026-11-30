@@ -2,9 +2,9 @@ import {expect,test} from '@playwright/test';
 
 test.describe('local historical sources',()=>{
   test.skip(process.env.TRADE_REAL_DATA!=='1','Requires the private read-only market catalog and local static sample.');
-  test('real exercise retains its decision through all sixteen chart frames and extends a position',async({page})=>{
+  test('real exercise retains its decision through sixteen chart frames and locks the operator free horizon',async({page})=>{
     test.setTimeout(150000);
-    await page.goto('/?provider=local');
+    await page.goto('/?provider=local&plan=paid');
     const work=page.getByTestId('workbench');
     await expect(work).toHaveAttribute('data-ready','true');
     const question=await work.getAttribute('data-question');
@@ -23,11 +23,14 @@ test.describe('local historical sources',()=>{
     await page.getByTestId('confirm-change').click();
     await expect(work).toHaveAttribute('data-phase','decision');
     const id=await work.getAttribute('data-question');
-    await page.locator('.cost-details summary').click();
-    await page.getByTestId('input-max-bars').fill('12');
+    await expect(page.getByTestId('input-max-bars')).toHaveCount(0);
+    await expect(page.getByTestId('fixed-position-horizon')).toContainText('100');
+    const orderAt=await work.getAttribute('data-cutoff');
     await page.getByTestId('confirm-position').click();
-    await expect(work).toHaveAttribute('data-phase',/replay|result/);
-    if(await page.getByTestId('replay-end').isVisible())await page.getByTestId('replay-end').click();
+    await expect(work).toHaveAttribute('data-phase','replay');
+    await expect(work).toHaveAttribute('data-cutoff',orderAt!);
+    await expect(page.getByTestId('position-bars-progress')).toHaveText('0 / 100');
+    await page.getByTestId('replay-end').click();
     await expect(page.getByTestId('grade')).toBeVisible();
     await expect(work).toHaveAttribute('data-question',id!);
   });

@@ -143,7 +143,11 @@ function PositionStats({
   percent: Format;
 }) {
   const metrics: Metrics = [
+    ['orders', data.orders],
     ['trades', data.total],
+    ['completedTrades', data.completed],
+    ['expiredOrders', data.expired],
+    ['uncertainOrders', data.uncertain],
     ['winRate', data.winRate, percent],
     ['averageWin', data.avgProfit],
     ['averageLoss', data.avgLoss],
@@ -158,7 +162,7 @@ function PositionStats({
     ['tp', data.tp],
     ['sl', data.sl],
     ['timeout', data.timeout],
-    ['indeterminate', data.ambiguous],
+    ['uncertainExits', data.ambiguous],
   ];
   return <MetricGrid metrics={metrics} text={text} number={number} />;
 }
@@ -226,6 +230,7 @@ export function StatisticsDialog({ onClose }: { onClose: () => void }) {
         <p className="tt-muted">
           {text[profileSource === 'fixture' ? 'fixtureResults' : 'historicalResults']}
         </p>
+        <p className="tt-muted">{text.localHistory}</p>
         <div className="tt-segment">
           {(['direction', 'position'] as const).map((value) => (
             <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>
