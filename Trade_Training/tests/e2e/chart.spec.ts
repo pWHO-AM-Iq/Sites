@@ -100,7 +100,7 @@ test('a fill beyond visible bars leaves the locked order and price scale unchang
   expect((await chart(page).screenshot()).equals(before)).toBe(true);
 });
 
-test('drags TP, SL and position width on the canvas with mouse and touch', async ({ page, browser }) => {
+test('drags entry, TP, SL and position width on the canvas with mouse and touch', async ({ page, browser }) => {
   await openFixture(page);
   const launch = async (p: Page) => {
     await p.getByTestId('fixture-position').click();
@@ -125,7 +125,13 @@ test('drags TP, SL and position width on the canvas with mouse and touch', async
   await drag('sl', 0, 28);
   expect((await position(page)).sl).toBeLessThan(original.sl);
   await drag('entry', -22, 0);
-  expect((await position(page)).width).toBeLessThan(original.width);
+  const resized = await position(page);
+  expect(resized.width).toBeLessThan(original.width);
+  expect(resized.entry).toBe(original.entry);
+  await drag('entry', 1, -20);
+  const moved = await position(page);
+  expect(moved.entry).toBeGreaterThan(original.entry);
+  expect(moved).toEqual({ ...resized, entry: moved.entry });
 
   const mobile = await browser.newContext({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 850 } });
   try {
@@ -143,6 +149,18 @@ test('drags TP, SL and position width on the canvas with mouse and touch', async
     }
     await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await expect.poll(async () => (await position(phone)).tp).toBeGreaterThan(initial.tp);
+    const beforeEntry = await position(phone);
+    const entryPoint = await handle(phone, 'entry');
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...entryPoint, id: 1 }] });
+    for (let step = 1; step <= 5; step++) {
+      await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+        { x: entryPoint.x + 1, y: entryPoint.y + step * 3, id: 1 },
+      ] });
+    }
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect.poll(async () => (await position(phone)).entry).toBeLessThan(beforeEntry.entry);
+    const afterEntry = await position(phone);
+    expect(afterEntry).toEqual({ ...beforeEntry, entry: afterEntry.entry });
     const phonePlot = await plot(phone);
     const centre = phonePlot.x + phonePlot.w * .45;
     const pinchY = phonePlot.y + phonePlot.h * .45;
@@ -160,6 +178,46 @@ test('drags TP, SL and position width on the canvas with mouse and touch', async
   } finally {
     await mobile.close();
   }
+});
+
+test('dragging the entry line edits the pending order used by the workbench', async ({ page }) => {
+  await page.goto('/?provider=fixture');
+  const work = page.getByTestId('workbench');
+  await expect(work).toHaveAttribute('data-ready', 'true');
+  await page.getByTestId('mode-position').click();
+  await page.getByTestId('confirm-change').click();
+  await expect(canvas(page)).toHaveAttribute('data-handle-entry-y', /[0-9]/);
+
+  const entry = page.getByTestId('input-entry');
+  const initial = Number(await entry.inputValue());
+  const tp = await page.getByTestId('input-tp').inputValue();
+  const sl = await page.getByTestId('input-sl').inputValue();
+  const bounds = await plot(page);
+  const y = await attribute(canvas(page), 'handle-entry-y');
+  const move = Math.min(12, (await attribute(canvas(page), 'handle-sl-y') - y) / 3);
+  const x = bounds.x + await attribute(canvas(page), 'handle-x') - 22;
+  await page.mouse.move(x, bounds.y + y);
+  await page.mouse.down();
+  await page.mouse.move(x, bounds.y + y + move, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await entry.inputValue()), { timeout: 3000 }).toBeLessThan(initial);
+  const planned = Number(await entry.inputValue());
+  await expect(page.getByTestId('input-tp')).toHaveValue(tp);
+  await expect(page.getByTestId('input-sl')).toHaveValue(sl);
+  const lockedY = bounds.y + await attribute(canvas(page), 'handle-entry-y');
+  await page.getByTestId('confirm-position').click();
+  await expect(work).toHaveAttribute('data-phase', 'replay');
+  const lockedPlan = page.getByTestId('locked-position');
+  const plannedTerms = await lockedPlan.innerText();
+  await page.mouse.move(x, lockedY);
+  await page.mouse.down();
+  await page.mouse.move(x, lockedY - 25, { steps: 5 });
+  await page.mouse.up();
+  expect(await lockedPlan.innerText()).toBe(plannedTerms);
+  await expect(canvas(page)).not.toHaveAttribute('data-handle-entry-y', /.+/);
+  await page.getByTestId('replay-end').click();
+  const displayed = await page.getByTestId('result-planned-entry').innerText();
+  expect(Number(displayed.replaceAll(',', ''))).toBeCloseTo(planned, 5);
 });
 
 test('workbench wires its drawing tools and position inputs to the chart', async ({ page }) => {

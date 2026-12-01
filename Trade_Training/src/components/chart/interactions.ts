@@ -17,9 +17,11 @@ type Gesture =
   | {
       type: 'position';
       id: number;
-      handle: Extract<OverlayHit, { kind: 'position' }>['handle'];
+      handle: Extract<OverlayHit, { kind: 'position' }>['handle'] | 'width';
       original: ChartPosition;
       x: number;
+      y: number;
+      priceY: number;
       logical: number;
       autoScale: boolean;
     };
@@ -110,7 +112,10 @@ export class ChartInteractions {
       return;
     }
     if (tool === 'cursor') {
-      if (hit?.kind === 'position' && position && onPositionChange) {
+      if (hit?.kind === 'position' && position && !position.locked && onPositionChange) {
+        const level = hit.handle === 'entry-edge' ? 'entry' : hit.handle;
+        const priceY = this.candles.priceToCoordinate(position[level]);
+        if (priceY === null) return;
         const priceScale = this.candles.priceScale();
         this.gesture = {
           type: 'position',
@@ -118,6 +123,8 @@ export class ChartInteractions {
           original: position,
           handle: hit.handle,
           x: point.x,
+          y: point.y,
+          priceY,
           logical: this.chart.timeScale().coordinateToLogical(point.x) ?? 0,
           autoScale: priceScale.options().autoScale,
         };
@@ -159,7 +166,7 @@ export class ChartInteractions {
 
   private move = (event: PointerEvent) => {
     const point = this.point(event);
-    const { tool = 'cursor', onPositionChange, precision } = this.props();
+    const { tool = 'cursor', position, onPositionChange, precision } = this.props();
     const gesture = this.gesture;
     if (!gesture) {
       if (this.draft && tool === this.draft.kind) {
@@ -174,20 +181,27 @@ export class ChartInteractions {
     if (event.pointerId !== gesture.id) return;
     this.block(event);
     if (gesture.type === 'position') {
+      if (!position || position.locked || position.t !== gesture.original.t || !onPositionChange) return;
+      const dy = point.y - gesture.y;
+      if (gesture.handle === 'entry-edge') {
+        const dx = point.x - gesture.x;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 4) return;
+        // On the shared handle the first deliberate movement selects the axis for this drag.
+        gesture.handle = Math.abs(dy) >= Math.abs(dx) ? 'entry' : 'width';
+      }
       if (gesture.handle === 'width') {
         const logical = this.chart.timeScale().coordinateToLogical(point.x);
         if (logical !== null)
-          onPositionChange?.(
+          onPositionChange(
             positionWithValue(
-              gesture.original,
+              position,
               'width',
               gesture.original.width + logical - gesture.logical,
             ),
           );
       } else {
-        const price = this.candles.coordinateToPrice(point.y as Coordinate);
-        if (price !== null)
-          onPositionChange?.(positionWithValue(gesture.original, gesture.handle, price, precision));
+        const price = this.candles.coordinateToPrice((gesture.priceY + dy) as Coordinate);
+        if (price !== null) onPositionChange(positionWithValue(position, gesture.handle, price, precision));
       }
       return;
     }

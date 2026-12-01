@@ -31,6 +31,7 @@ import {
   type ChartHandle,
   type ChartIndicator,
   type ChartMarker,
+  type ChartPosition,
   type ChartTool,
 } from '../components/chart';
 import { FRAMES, type Frame, type Instrument } from '../data/schema';
@@ -264,10 +265,12 @@ export default function App() {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void document.documentElement.requestFullscreen?.().catch(() => chart.current?.toggleFullscreen());
   };
-  const onPositionChange = useCallback((p: { tp: number; sl: number; width: number }) => {
+  const onPositionChange = useCallback(({ entry, tp, sl, width }: ChartPosition) => {
     const store = useSession.getState();
-    store.setPosition({ tp: p.tp, sl: p.sl });
-    store.setWidth(p.width);
+    const draft = store.position;
+    if (draft && (entry !== draft.entry || tp !== draft.tp || sl !== draft.sl))
+      store.setPosition({ entry, tp, sl });
+    if (width !== store.width) store.setWidth(width);
   }, []);
   const markers = useMemo<ChartMarker[]>(() => {
     if (!q || !s.chosen) return [];

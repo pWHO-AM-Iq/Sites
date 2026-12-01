@@ -32,6 +32,7 @@ export interface ChartPosition {
   fillPrice?: number;
   fillAt?: number;
 }
+export type PositionLevel = 'entry' | 'tp' | 'sl';
 
 export interface ChartMarker {
   t: number;
@@ -121,7 +122,7 @@ export function formatPrice(value: number, precision?: number | null): string {
 
 export function positionWithValue(
   position: ChartPosition,
-  handle: 'tp' | 'sl' | 'width',
+  handle: PositionLevel | 'width',
   value: number,
   precision?: number | null,
 ): ChartPosition {

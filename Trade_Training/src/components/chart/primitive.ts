@@ -5,11 +5,12 @@ import type {
   ISeriesApi,
   ISeriesPrimitive,
   Logical,
+  PrimitiveHoveredItem,
   SeriesAttachedParameter,
   Time,
 } from 'lightweight-charts';
 import { formatPrice, logicalAtTime } from './model';
-import type { Anchor, ChartPosition, Drawing } from './model';
+import type { Anchor, ChartPosition, Drawing, PositionLevel } from './model';
 
 interface XY {
   x: number;
@@ -19,7 +20,7 @@ interface Segment {
   from: XY;
   to: XY;
 }
-type PositionHandle = 'tp' | 'sl' | 'width';
+type PositionHandle = PositionLevel | 'entry-edge';
 export type OverlayHit = { kind: 'drawing'; id: string } | { kind: 'position'; handle: PositionHandle };
 interface PositionGeometry {
   x: number;
@@ -225,23 +226,37 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
     return { drawing, start, end, segments };
   }
 
-  hit(point: XY, width: number, height: number, tolerance: number): OverlayHit | undefined {
-    if (this.state.position && !this.state.position.locked) {
-      const p = this.positionGeometry(this.state.position);
-      if (p) {
-        if (Math.hypot(point.x - Math.min(p.x2, width - 8), point.y - p.entry) <= tolerance + 2) {
-          return { kind: 'position', handle: 'width' };
-        }
-        for (const handle of ['tp', 'sl'] as const) {
-          if (
-            point.x >= Math.max(0, p.x - tolerance) &&
-            point.x <= Math.min(width, p.x2 + tolerance) &&
-            Math.abs(point.y - p[handle]) <= tolerance
-          )
-            return { kind: 'position', handle };
-        }
-      }
+  private positionHit(point: XY, width: number, tolerance: number): PositionHandle | undefined {
+    const position = this.state.position;
+    if (!position || position.locked) return;
+    const p = this.positionGeometry(position);
+    if (!p || p.x2 < 0 || p.x > width) return;
+
+    let nearest: PositionLevel = 'entry';
+    for (const level of ['tp', 'sl'] as const) {
+      if (Math.abs(point.y - p[level]) < Math.abs(point.y - p[nearest])) nearest = level;
     }
+    const edge = Math.min(p.x2, width - 8);
+    if (nearest === 'entry' && Math.hypot(point.x - edge, point.y - p.entry) <= tolerance + 2)
+      return 'entry-edge';
+    const onSegment = point.x >= p.x - tolerance && point.x <= p.x2 + tolerance;
+    if (onSegment && Math.abs(point.y - p[nearest]) <= tolerance) return nearest;
+  }
+
+  hitTest(x: number, y: number): PrimitiveHoveredItem | null {
+    const width = this.chart?.timeScale().width();
+    const handle = width === undefined ? undefined : this.positionHit({ x, y }, width, 7);
+    if (!handle) return null;
+    return {
+      externalId: 'position-' + handle,
+      zOrder: 'top',
+      cursorStyle: handle === 'entry-edge' ? 'move' : 'ns-resize',
+    };
+  }
+
+  hit(point: XY, width: number, height: number, tolerance: number): OverlayHit | undefined {
+    const handle = this.positionHit(point, width, tolerance);
+    if (handle) return { kind: 'position', handle };
     for (let i = this.state.drawings.length - 1; i >= 0; i--) {
       const shape = this.shape(this.state.drawings[i], width, height);
       if (!shape) continue;

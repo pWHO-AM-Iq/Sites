@@ -31,12 +31,14 @@ describe('chart model', () => {
     expect(formatPrice(0.0004567)).toBe('0.0004567');
   });
 
-  it('updates the selected editable handle without changing the entry or other level', () => {
+  it('updates only the selected order price, exit level or width while editable', () => {
     const base = { t: 180, entry: 5, tp: 6, sl: 4, width: 10 };
+    expect(positionWithValue(base, 'entry', 5.1254, 3)).toEqual({ ...base, entry: 5.125 });
     expect(positionWithValue(base, 'tp', 6.55545, 3)).toEqual({ ...base, tp: 6.555 });
     expect(positionWithValue(base, 'sl', 3.9)).toEqual({ ...base, sl: 3.9 });
     expect(positionWithValue(base, 'width', 0)).toEqual({ ...base, width: 2 });
     const locked = { ...base, locked: true };
+    expect(positionWithValue(locked, 'entry', 5.2)).toBe(locked);
     expect(positionWithValue(locked, 'tp', 10)).toBe(locked);
     expect(positionWithValue(base, 'tp', Infinity)).toBe(base);
   });
