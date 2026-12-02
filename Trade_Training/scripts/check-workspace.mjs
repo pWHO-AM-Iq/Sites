@@ -60,12 +60,15 @@ async function monitorFrames(page, work) {
     window.__activeFrames = run;
     window.__frames = [];
     window.__steps = new Set();
+    window.__playbackModes = new Set();
     window.__handles = new Set();
     window.__ranges = new Set();
     const frame = (t) => {
       if (window.__activeFrames !== run) return;
       window.__frames.push(t);
-      window.__steps.add(document.querySelector('[data-testid="workbench"]')?.dataset.cutoff);
+      const workspace = document.querySelector('[data-testid="workbench"]');
+      window.__steps.add(workspace?.dataset.cutoff);
+      if (workspace?.dataset.playback) window.__playbackModes.add(workspace.dataset.playback);
       window.__handles.add(document.querySelector('[data-testid="chart-canvas"]')?.dataset.handleTpY);
       window.__ranges.add(document.querySelector('[data-testid="chart-canvas"]')?.dataset.logicalFrom);
       requestAnimationFrame(frame);
@@ -87,6 +90,7 @@ async function monitorFrames(page, work) {
         ? Math.round(10 * spans[Math.floor((spans.length - 1) * 0.95)]) / 10
         : null,
       replay_steps: Math.max(0, window.__steps.size - 1),
+      playback_modes: [...window.__playbackModes],
       drag_positions: Math.max(0, window.__handles.size - 1),
       logical_range_changes: Math.max(0, window.__ranges.size - 1),
     };
@@ -234,8 +238,29 @@ try {
           await page.waitForTimeout(1350);
         });
       }
-      await page.getByTestId('replay-end').click();
-      await page.waitForSelector('[data-testid="grade"]');
+      const finish = async () => {
+        const control = page.getByTestId('replay-end');
+        const grade = page.getByTestId('grade');
+        if (await control.isVisible()) {
+          try {
+            await control.click({ timeout: 2000 });
+          } catch (error) {
+            if (!(await grade.isVisible())) throw error;
+          }
+        }
+        await grade.waitFor({ timeout: 90000 });
+        await settled(page);
+      };
+      if (i === 1) {
+        // Measure one full prediction, starting before its first candle advances.
+        const start = performance.now();
+        result.fast_forward = await monitorFrames(page, finish);
+        result.fast_forward.elapsed_ms = round(performance.now() - start);
+        if (!result.fast_forward.playback_modes.includes('fast') || result.fast_forward.replay_steps < 2)
+          throw new Error('Fast-forward did not render intermediate cutoffs in the benchmark.');
+      } else {
+        await finish();
+      }
       if (i < 9) {
         const before = await page.getByTestId('workbench').getAttribute('data-question');
         const setBoundary = i === 4;

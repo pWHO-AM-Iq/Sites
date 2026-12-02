@@ -8,7 +8,7 @@ import {
   Keyboard,
   Pause,
   Play,
-  SkipForward,
+  FastForward,
   StepForward,
   Target,
   TrendingUp,
@@ -20,7 +20,7 @@ import { positionMetrics, summarizeDirection, summarizePositions, validatePositi
 import { validatePositionBars } from '../app/subscription';
 import { copy, type Labels } from '../i18n/workspace';
 import { useProfile } from '../stores/profile';
-import { elapsedPositionBars, revealedPositionFill, useSession, type Mode, type Choice } from '../stores/session';
+import { elapsedReplayBars, revealedPositionFill, useSession, type Mode, type Choice } from '../stores/session';
 import type { Instrument } from '../data/schema';
 
 import { price, priceDifference } from './prices';
@@ -48,7 +48,7 @@ function priceInput(value: number, precision: number) {
   return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
 }
 
-function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, invalidText }: {
+function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, invalidText, disabled }: {
   label: string;
   id: string;
   value: number;
@@ -57,6 +57,7 @@ function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, in
   onApply?: (value: number) => boolean;
   onBegin?: () => void;
   invalidText?: string;
+  disabled?: boolean;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -69,7 +70,7 @@ function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, in
     <label className={`number-field price-field${id === 'entry' ? ' price-field--entry' : ''}`}>
       <span>{label}</span>
       <input data-testid={'input-' + id} type="text" inputMode="decimal" value={draft ?? priceInput(value, precision)}
-        aria-invalid={invalid || undefined}
+        aria-invalid={invalid || undefined} disabled={disabled}
         onPointerDown={onBegin} onFocus={onBegin}
         onChange={event => {
           const text = event.currentTarget.value;
@@ -278,16 +279,19 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
 const utc = (timestamp: number) => new Date(timestamp * 1000).toISOString();
 const utcText = (timestamp: number) => utc(timestamp).slice(0, 16).replace('T', ' ') + ' UTC';
 
-function PositionPlayback({ session, t }: {
+function PositionPlayback({ session, t, visibleThrough, viewPending }: {
   session: ReturnType<typeof useSession.getState>;
   t: Labels;
+  visibleThrough: number;
+  viewPending: boolean;
 }) {
   const p = session.position;
   if (!p) return null;
-  const fill = revealedPositionFill(session);
-  const elapsed = elapsedPositionBars(session);
+  const fill = revealedPositionFill(session, visibleThrough);
+  const elapsed = elapsedReplayBars(session, visibleThrough);
   const status = fill ? t.filledOrder : t.waitingFill;
   const editable = session.phase === 'replay';
+  const disabled = viewPending || session.atReplayEnd;
   return (
     <div className="order-playback" data-testid="locked-position">
       <div className="order-status">
@@ -317,12 +321,12 @@ function PositionPlayback({ session, t }: {
         <>
           <div className="field-pair">
             <PriceField label={t.tpLabel} id="replay-tp" value={p.tp} precision={session.quotePrecision}
-              onBegin={session.beginExitEdit} onApply={tp => session.amendExits({ tp })} invalidText={t.invalidExitEdit} />
+              onBegin={session.beginExitEdit} onApply={tp => session.amendExits({ tp })} invalidText={t.invalidExitEdit} disabled={disabled} />
             <PriceField label={t.slLabel} id="replay-sl" value={p.sl} precision={session.quotePrecision}
-              onBegin={session.beginExitEdit} onApply={sl => session.amendExits({ sl })} invalidText={t.invalidExitEdit} />
+              onBegin={session.beginExitEdit} onApply={sl => session.amendExits({ sl })} invalidText={t.invalidExitEdit} disabled={disabled} />
           </div>
           <small>{fill ? t.filledExitEdit : t.pendingExitEdit}</small>
-          {fill && <button type="button" className="action-primary" data-testid="close-position"
+          {fill && <button type="button" className="action-primary" data-testid="close-position" disabled={disabled}
             onClick={() => session.closePosition()}>{t.closePosition}</button>}
         </>
       )}
@@ -331,11 +335,15 @@ function PositionPlayback({ session, t }: {
 }
 export function TradePanel({
   instrument,
+  viewPending,
+  visibleThrough,
   requestMode,
   openSettings,
   requestNextSet,
 }: {
   instrument?: Instrument;
+  viewPending: boolean;
+  visibleThrough: number;
   requestMode: (m: Mode) => void;
   openSettings: () => void;
   requestNextSet: () => void;
@@ -493,7 +501,7 @@ export function TradePanel({
             <Activity size={16} />
             {t.grading}
           </div>
-          {s.mode === 'position' && <PositionPlayback session={s} t={t} />}
+          {s.mode === 'position' && <PositionPlayback session={s} t={t} visibleThrough={visibleThrough} viewPending={viewPending} />}
         </>
       )}
       {replay && (
@@ -502,20 +510,26 @@ export function TradePanel({
             <Play size={16} />
             {t.replay} <span>{s.chosen}</span>
           </h3>
-          {s.mode === 'position' && <PositionPlayback session={s} t={t} />}
+          {s.mode === 'position'
+            ? <PositionPlayback session={s} t={t} visibleThrough={visibleThrough} viewPending={viewPending} />
+            : <div className="order-boundary">
+                <span>{t.elapsedBars}</span>
+                <strong data-testid="direction-bars-progress">{elapsedReplayBars(s, visibleThrough)} / {horizon}</strong>
+              </div>}
           <div className="replay-controls">
             <button
               data-testid="replay-toggle"
-              aria-label={s.playing ? t.pause : t.replayPlay}
-              onClick={() => s.setPlaying(!s.playing)}
+              aria-label={s.playback === 'paused' ? t.replayPlay : t.pause}
+              onClick={() => s.setPlayback(s.playback === 'paused' ? 'normal' : 'paused')}
             >
-              {s.playing ? <Pause /> : <Play />}
+              {s.playback === 'paused' ? <Play /> : <Pause />}
             </button>
             <button
               data-testid="replay-step"
               aria-label={t.step}
+              disabled={viewPending}
               onClick={() => {
-                s.setPlaying(false);
+                s.setPlayback('paused');
                 s.advance();
               }}
             >
@@ -533,9 +547,10 @@ export function TradePanel({
               ))}
             </select>
           </div>
-          <button className="action-primary" data-testid="replay-end" onClick={() => s.advance(true)}>
-            <SkipForward size={16} />
-            {t.instant}
+          <button className="action-primary" data-testid="replay-end" aria-pressed={s.playback === 'fast'}
+            onClick={() => s.setPlayback(s.playback === 'fast' ? 'paused' : 'fast')}>
+            {s.playback === 'fast' ? <Pause size={16} /> : <FastForward size={16} />}
+            {s.playback === 'fast' ? t.pauseFastForward : t.fastForward}
           </button>
         </section>
       )}

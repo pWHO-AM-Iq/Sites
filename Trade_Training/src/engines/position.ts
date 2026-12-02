@@ -48,6 +48,7 @@ export interface PositionAmendment {
 export interface PositionReplayOptions {
   readonly amendments?: readonly PositionAmendment[];
   readonly manualExitAt?: number;
+  readonly onObservedMinute?: (bar: Readonly<Bar>, filledHere: boolean) => void;
 }
 
 export interface PositionResult {
@@ -347,18 +348,7 @@ function prepareEvaluation(question: Question, settings: PositionSettings, optio
     }
     return finishMinute(bar);
   };
-  const consume = (bar: Bar, duplicate: boolean): PositionResult | null => {
-    if (bar.t !== expected) return result('ambiguous', 'gap', expected, null);
-    const malformed =
-      bar.end !== bar.t + 60 ||
-      bar.partial ||
-      bar.end > horizon ||
-      Boolean((bar.flags ?? 0) & seriousFlags) ||
-      ![bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) ||
-      bar.l > Math.min(bar.o, bar.c) ||
-      bar.h < Math.max(bar.o, bar.c);
-    if (malformed || duplicate) return result('ambiguous', 'missing', expected, null);
-    expected = bar.end;
+  const evaluateObserved = (bar: Bar): PositionResult | null => {
     if (fillPrice !== null) {
       if (target(bar.o)) return result('tp', 'target', expected, bar.o);
       if (stop(bar.o)) return result('sl', 'stop', expected, bar.o);
@@ -371,6 +361,22 @@ function prepareEvaluation(question: Question, settings: PositionSettings, optio
     if (!triggered(risesToEntry ? bar.h : bar.l)) return finishMinute(bar);
     if (!setFill(entry)) return result('ambiguous', 'entry-gap', expected, null);
     return resolveIntraminute(bar, true);
+  };
+  const consume = (bar: Bar, duplicate: boolean): PositionResult | null => {
+    if (bar.t !== expected) return result('ambiguous', 'gap', expected, null);
+    const malformed =
+      bar.end !== bar.t + 60 ||
+      bar.partial ||
+      bar.end > horizon ||
+      Boolean((bar.flags ?? 0) & seriousFlags) ||
+      ![bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) ||
+      bar.l > Math.min(bar.o, bar.c) ||
+      bar.h < Math.max(bar.o, bar.c);
+    if (malformed || duplicate) return result('ambiguous', 'missing', expected, null);
+    expected = bar.end;
+    const outcome = evaluateObserved(bar);
+    options.onObservedMinute?.(bar, fillAt === bar.end);
+    return outcome;
   };
   return {
     horizon,

@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import { finishReplay } from './replay-clock';
 
 test.describe('local historical sources',()=>{
   test.skip(process.env.TRADE_REAL_DATA!=='1','Requires the private read-only market catalog and local static sample.');
@@ -30,7 +31,7 @@ test.describe('local historical sources',()=>{
     await expect(work).toHaveAttribute('data-phase','replay');
     await expect(work).toHaveAttribute('data-cutoff',orderAt!);
     await expect(page.getByTestId('position-bars-progress')).toHaveText('0 / 100');
-    await page.getByTestId('replay-end').click();
+    await finishReplay(page);
     await expect(page.getByTestId('grade')).toBeVisible();
     await expect(work).toHaveAttribute('data-question',id!);
   });
@@ -43,7 +44,7 @@ test.describe('local historical sources',()=>{
     await page.getByTestId('display-H1').click();
     await expect(work).toHaveAttribute('data-ready','true');
     await page.getByTestId('answer-STAY').click();
-    await page.getByTestId('replay-end').click();
+    await finishReplay(page);
     await expect(page.getByTestId('grade')).toContainText('見送り');
     expect(localApiRequests).toEqual([]);
   });

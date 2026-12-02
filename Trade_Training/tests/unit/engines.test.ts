@@ -53,6 +53,19 @@ describe("Direction Training", () => {
 });
 
 describe("Position Training", () => {
+  it("reports only legally processed M1 observations and marks the actual fill once", () => {
+    const observed: [number, boolean][] = [];
+    const first = minute(600, 101);
+    const fill = minute(660, 101, 101, 101, 100);
+    const malformed = { ...minute(720, 97), partial: true };
+    const result = evaluatePosition(positionQ, settings, [malformed, fill, first], {
+      onObservedMinute: (bar, filledHere) => observed.push([bar.end, filledHere]),
+    });
+    expect(observed).toEqual([[660, false], [720, true]]);
+    expect(result).toMatchObject({ outcome: "ambiguous", reason: "missing", end: 720, fillAt: 720 });
+    expect(result).not.toHaveProperty("onObservedMinute");
+  });
+
   it("validates both sides and calculates distance, percent, pips and net simulated amounts", () => {
     expect(initPosition(q, "LONG")).toMatchObject({ orderKind: "limit", entry: 99, mixedHit: "ambiguous" });
     expect(positionMetrics(initPosition(q, "SHORT")).rr).toBeCloseTo(2);

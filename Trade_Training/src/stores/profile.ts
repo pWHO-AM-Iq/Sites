@@ -26,7 +26,7 @@ export interface Settings extends SetLengths {
 export const DEFAULT_SETTINGS: Settings = {
   language: 'ja',
   theme: 'dark',
-  symbol: 'EURUSD',
+  symbol: 'XAUUSD',
   baseFrame: 'M5',
   displayFrame: 'M5',
   history: 200,
@@ -159,7 +159,12 @@ function decode(value: unknown): ProfileData {
   let settings: unknown = DEFAULT_SETTINGS;
   if (object(value.settings)) {
     const { questionCount, ...saved } = value.settings;
-    settings = { ...DEFAULT_SETTINGS, ...saved, ...migrateSetLengths({ ...saved, questionCount }) };
+    settings = {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      symbol: symbolCode(saved.symbol) ? saved.symbol : DEFAULT_SETTINGS.symbol,
+      ...migrateSetLengths({ ...saved, questionCount }),
+    };
   }
   return {
     settings: validSettings(settings) ? settings : DEFAULT_SETTINGS,

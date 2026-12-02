@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import { finishReplay } from './replay-clock';
 
 const route = '/tests/e2e/chart.fixture.html';
 const chart = (page: Page) => page.getByTestId('training-chart');
@@ -232,7 +233,7 @@ test('dragging the entry line edits the pending order used by the workbench', as
   await page.mouse.up();
   expect(await lockedPlan.locator('.order-planned').innerText()).toBe(plannedTerms);
   await expect(canvas(page)).not.toHaveAttribute('data-handle-entry-y', /.+/);
-  await page.getByTestId('replay-end').click();
+  await finishReplay(page);
   const displayed = await page.getByTestId('result-planned-entry').innerText();
   expect(Number(displayed.replaceAll(',', ''))).toBeCloseTo(planned, 5);
 });
@@ -266,7 +267,8 @@ test('workbench wires its drawing tools and position inputs to the chart', async
   }
   await page.getByTestId('use-decision-price').click();
   await expect(page.getByTestId('automatic-order-kind')).toContainText(/成行|Market/);
-  await entryInput.fill(String(Number(previousEntry) + 0.02));
+  const decisionEntry = Number(await entryInput.inputValue());
+  await entryInput.fill(String(decisionEntry + Math.max(0.02, Math.abs(decisionEntry * 0.02))));
   await expect(page.getByTestId('automatic-order-kind')).toContainText(/逆指値|Stop/);
   await entryInput.fill(previousEntry);
   await entryInput.press('Enter');
@@ -333,6 +335,12 @@ test('workbench reveals the fill only after its M1 and separates expiry from a f
   const workbench = page.getByTestId('workbench');
   const ready = () => expect(workbench).toHaveAttribute('data-ready', 'true');
   await ready();
+  // This scenario's 0.5 entry and 0.2 barriers are calibrated to the EURUSD fixture.
+  await page.getByTestId('symbol-picker').click();
+  await page.getByRole('dialog', { name: '銘柄選択' }).getByRole('button', { name: /^EURUSD/ }).click();
+  await page.getByTestId('confirm-change').click();
+  await ready();
+  await expect(workbench).toHaveAttribute('data-question', /^EURUSD:/);
   await page.getByTestId('mode-position').click();
   await page.getByTestId('confirm-change').click();
   await ready();
@@ -355,7 +363,7 @@ test('workbench reveals the fill only after its M1 and separates expiry from a f
   await expect(page.getByTestId('revealed-fill-price')).toBeVisible();
   await expect(page.getByTestId('close-position')).toBeVisible();
   await expect(page.getByTestId('result-fill-time')).toHaveCount(0);
-  await page.getByTestId('replay-end').click();
+  await finishReplay(page);
   await expect(page.getByTestId('grade')).toHaveText(/約定後の時間切れ|Time exit after fill/);
   await expect(page.getByTestId('result-planned-entry')).toBeVisible();
   await expect(page.getByTestId('result-fill-price')).toBeVisible();
@@ -366,7 +374,7 @@ test('workbench reveals the fill only after its M1 and separates expiry from a f
   const orderAt = Number(await workbench.getAttribute('data-cutoff'));
   await plan(0.5);
   await expect(page.getByTestId('close-position')).toHaveCount(0);
-  await page.getByTestId('replay-end').click();
+  await finishReplay(page);
   await expect(page.getByTestId('grade')).toHaveText(/未約定で失効|Expired without a fill/);
   await expect(page.getByTestId('result-fill-price')).toHaveCount(0);
   await expect(page.getByTestId('result-fill-time')).toHaveCount(0);

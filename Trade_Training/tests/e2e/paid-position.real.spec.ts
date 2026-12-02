@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { finishReplay } from './replay-clock';
 
 test('operator-paid user can extend the same real order within the cap before replay', async ({ page, request }) => {
   test.skip(process.env.TRADE_REAL_DATA !== '1', 'Requires the private local market catalog.');
@@ -49,6 +50,11 @@ test('operator-paid user can extend the same real order within the cap before re
     await page.goto('/?provider=local');
     const work = page.getByTestId('workbench');
     await expect(work).toHaveAttribute('data-phase', 'decision');
+    // The pinned historical date and deliberately unreachable 0.5 limit use EURUSD.
+    await page.getByTestId('symbol-picker').click();
+    await page.getByRole('dialog', { name: '銘柄選択' }).getByRole('button', { name: /^EURUSD/ }).click();
+    await page.getByTestId('confirm-change').click();
+    await expect(work).toHaveAttribute('data-question', /^EURUSD:/);
     await page.getByTestId('mode-position').click();
     await page.getByTestId('confirm-change').click();
     await expect(work).toHaveAttribute('data-cutoff', String(at));
@@ -73,7 +79,7 @@ test('operator-paid user can extend the same real order within the cap before re
     await expect(page.getByTestId('position-bars-progress')).toHaveText('0 / 101');
     await page.getByTestId('replay-step').click();
     await expect(page.getByTestId('position-bars-progress')).toHaveText('1 / 101');
-    await page.getByTestId('replay-end').click();
+    await finishReplay(page);
     await expect(page.getByTestId('grade')).toHaveText(/未約定で失効/);
     await expect(work).toHaveAttribute('data-cutoff', String(at + 101 * 300));
     await expect(page.getByTestId('replay-step')).toHaveCount(0);

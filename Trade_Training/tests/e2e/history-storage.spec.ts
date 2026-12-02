@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { finishReplay } from './replay-clock';
 
 test('local results survive HTTP cache clearing and restore from JSON after site data deletion', async ({
   page,
@@ -42,9 +43,7 @@ test('local results survive HTTP cache clearing and restore from JSON after site
   await page.goto(fixtureUrl);
   await expect(workbench).toHaveAttribute('data-phase', 'decision');
   await page.getByTestId('answer-STAY').click();
-  if ((await workbench.getAttribute('data-phase')) !== 'result') {
-    await page.getByTestId('replay-end').click();
-  }
+  await finishReplay(page);
   await expect(workbench).toHaveAttribute('data-phase', 'result');
   await expect.poll(storedResults).toBe(1);
 

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createServer } from 'vite';
+import { finishReplay } from './replay-clock';
 
 test('five predictions reach the summary before the free demo, then cooldown skips a second placement', async ({ page }) => {
   const server = await createServer({
@@ -25,7 +26,7 @@ test('five predictions reach the summary before the free demo, then cooldown ski
       await expect(work).toHaveAttribute('data-phase', 'decision');
       await page.getByTestId('answer-STAY').click();
       await expect(ad).toHaveCount(0);
-      await page.getByTestId('replay-end').click();
+      await finishReplay(page);
       await expect(page.getByTestId('grade')).toBeVisible();
       await expect(ad).toHaveCount(0);
       await page.getByTestId('next-question').click();

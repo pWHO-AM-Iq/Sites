@@ -37,11 +37,12 @@ import {
 } from '../components/chart';
 import { FRAMES, type Frame, type Instrument } from '../data/schema';
 import { indicatorWarmup, summarizeDirection, summarizePositions } from '../engines';
+import { replayDelayMs } from '../engines/playback';
 import { useChartBars } from '../hooks/useChartBars';
 import { useIndicators } from '../hooks/useIndicators';
 import { copy } from '../i18n/workspace';
 import { useProfile, type Settings } from '../stores/profile';
-import { frameEligible, questionHorizon, revealedPositionFill, useSession } from '../stores/session';
+import { frameEligible, questionHorizon, revealedPositionFill, sampleSymbol, useSession } from '../stores/session';
 import '../styles/workspace.css';
 
 const quick: Frame[] = ['M1', 'M5', 'M15', 'H1', 'H4', 'D1'];
@@ -112,8 +113,6 @@ export default function App() {
   const symbol = q?.symbol ?? settings.symbol;
   const instrument = s.instruments.find((i) => i.symbol === symbol);
   const sampleHorizon = questionHorizon(s.mode, s.access, settings.prediction);
-  const fill = revealedPositionFill(s);
-  const fillTime = fill?.at;
   const historyCount =
     settings.history +
     Math.max(settings.warmup, ...profile.indicators.filter((i) => i.enabled).map(indicatorWarmup));
@@ -143,7 +142,12 @@ export default function App() {
     bars,
     loading: viewLoading,
     error: viewError,
+    retry: retryView,
   } = useChartBars(q, settings.displayFrame, s.cutoff, historyCount);
+  const viewPending = viewLoading || !!viewError;
+  const visibleThrough = viewPending ? Math.min(s.cutoff, bars.at(-1)?.end ?? q?.at ?? 0) : s.cutoff;
+  const fill = revealedPositionFill(s, visibleThrough);
+  const fillTime = fill?.at;
   const indicatorResults = useIndicators(bars, profile.indicators);
   const calculated = useMemo<ChartIndicator[]>(() => {
     return indicatorResults.map((result) => {
@@ -179,13 +183,35 @@ export default function App() {
     setTool('cursor');
   }, [q?.id]);
   useEffect(() => {
-    if (s.phase !== 'replay' || !s.playing) return;
-    const timer = window.setInterval(
-      () => useSession.getState().advance(),
-      Math.max(45, 450 / settings.speed),
-    );
-    return () => window.clearInterval(timer);
-  }, [s.phase, s.playing, settings.speed]);
+    const { phase, playback, cutoff, atReplayEnd, question } = s;
+    if (phase !== 'replay' || playback === 'paused' || viewPending || dialog || confirm) return;
+    const delay = replayDelayMs(playback, settings.speed, atReplayEnd);
+    let frame = 0;
+    let timer = 0;
+    function cancel() {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    }
+    function schedule() {
+      cancel();
+      if (document.hidden) return;
+      frame = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => {
+          const current = useSession.getState();
+          if (!document.hidden && current.phase === 'replay' && current.playback === playback
+            && current.question === question && current.cutoff === cutoff && current.atReplayEnd === atReplayEnd) {
+            current.advance();
+          }
+        }, delay);
+      });
+    }
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      cancel();
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [s.phase, s.playback, s.question, s.cutoff, s.atReplayEnd, settings.speed, settings.displayFrame, viewPending, dialog, confirm]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && confirm) {
@@ -207,7 +233,8 @@ export default function App() {
       if (choice) useSession.getState().answer(choice);
       if (e.code === 'Space' && useSession.getState().phase === 'replay') {
         e.preventDefault();
-        useSession.getState().setPlaying(!useSession.getState().playing);
+        const current = useSession.getState();
+        current.setPlayback(current.playback === 'paused' ? 'normal' : 'paused');
       }
     };
     window.addEventListener('keydown', key);
@@ -229,7 +256,7 @@ export default function App() {
     try {
       const ok = await getProvider().eligible(
         {
-          symbol: next.randomSymbol ? '*' : next.symbol,
+          symbol: sampleSymbol(next, s.instruments),
           base: next.baseFrame,
           history: next.history,
           warmup: Math.max(
@@ -327,7 +354,7 @@ export default function App() {
   const dstat = useMemo(() => summarizeDirection(s.history), [s.history]);
   const pstat = useMemo(() => summarizePositions(s.history), [s.history]);
   const source = q?.source === 'fixture' ? t.synthetic : 'HistData';
-  const ready = !!q && !viewLoading && !!bars.length;
+  const ready = !!q && !viewPending && !!bars.length;
   const kept = s.history.slice(-3).reverse();
   return (
     <div className="app-shell">
@@ -347,6 +374,8 @@ export default function App() {
         data-testid="workbench"
         data-question={q?.id ?? ''}
         data-phase={s.phase}
+        data-playback={s.playback}
+        data-replay-end={s.atReplayEnd}
         data-base={q?.base ?? settings.baseFrame}
         data-frame={settings.displayFrame}
         data-cutoff={s.cutoff}
@@ -513,7 +542,7 @@ export default function App() {
                           tp: s.position.tp,
                           sl: s.position.sl,
                           width: s.width,
-                          locked: s.phase !== 'decision' && s.phase !== 'replay',
+                          locked: s.phase !== 'decision' && (s.phase !== 'replay' || s.atReplayEnd || viewPending),
                           exitsOnly: s.phase === 'replay',
                           entryState: fill ? 'filled' : s.phase === 'decision' ? 'planned' : 'waiting',
                           fillAt: fill?.at,
@@ -524,7 +553,7 @@ export default function App() {
                   onPositionChange={onPositionChange}
                   onPositionDragStart={s.beginExitEdit}
                 />
-                {(!ready || viewError) && (
+                {(!q || !bars.length || viewError) && (
                   <div className="chart-message" role="status">
                     {s.phase === 'error' || viewError ? <XCircle size={23} /> : <Activity size={24} />}
                     <strong>
@@ -545,7 +574,7 @@ export default function App() {
                             ? t.eligible
                             : t.localError}
                         </p>
-                        <button onClick={() => void s.load()}>{t.retry}</button>
+                        <button onClick={() => viewError ? retryView() : void s.load()}>{t.retry}</button>
                       </>
                     )}
                   </div>
@@ -559,7 +588,7 @@ export default function App() {
                 <span className="foot-divider" />
                 <span>{q?.source === 'fixture' ? 'Fixture' : 'Bid OHLC'}</span>
                 {!hidden && q && (
-                  <time>{new Date(s.cutoff * 1000).toISOString().replace('T', ' ').slice(0, 16)} UTC</time>
+                  <time>{new Date(visibleThrough * 1000).toISOString().replace('T', ' ').slice(0, 16)} UTC</time>
                 )}
               </div>
               <div className="chart-utilities">
@@ -583,6 +612,8 @@ export default function App() {
           </section>
           <TradePanel
             instrument={instrument}
+            viewPending={viewPending}
+            visibleThrough={visibleThrough}
             requestNextSet={requestNextSet}
             requestMode={(mode) => {
               if (mode !== s.mode) guard(() => s.setMode(mode));
@@ -676,8 +707,10 @@ export default function App() {
                 open(null);
                 void s.load(true);
               };
-              if (selected === q?.symbol && !settings.randomSymbol) open(null);
-              else guard(apply);
+              if (selected === q?.symbol && !settings.randomSymbol) {
+                if (selected !== settings.symbol) profile.updateSettings({ symbol: selected });
+                open(null);
+              } else guard(apply);
             }}
           />
         )}

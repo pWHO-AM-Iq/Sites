@@ -27,18 +27,18 @@ export class PositionReplay {
     this.dirty = true;
   }
 
-  evaluate(manualExitAt?: number) {
+  async evaluate(manualExitAt?: number) {
     const until = this.question.future[this.initial.maxBars - 1].end;
+    const introEnd = this.question.future[0]?.t === this.question.at
+      ? Math.min(this.question.future[0].end, this.question.at + 3 * 60)
+      : this.question.at;
+    // Only retain observations the replay can visit. A fill may precede the final page by months.
+    let last: Readonly<Bar> | undefined;
     // Page boundaries stay fixed across edits. Only pages reached by the evaluator are requested.
     const minutes: MarketDataProvider['minutes'] = (page, end, signal) => {
       const hit = this.pages.get(page.at);
       if (hit) return hit;
-      const request = this.provider.minutes(page, end, signal).then(bars => {
-        for (const bar of bars) {
-          if (this.boundaries.has(bar.end)) this.closes.set(bar.end, bar.c);
-        }
-        return bars;
-      }).catch(error => {
+      const request = this.provider.minutes(page, end, signal).catch(error => {
         if (this.pages.get(page.at) === request) this.pages.delete(page.at);
         throw error;
       });
@@ -46,7 +46,18 @@ export class PositionReplay {
       this.pages.set(page.at, request);
       return request;
     };
-    return evaluatePositionPages(this.question, this.initial, minutePages({ minutes }, this.question, until, this.signal),
-      { amendments: this.amendments, manualExitAt });
+    const result = await evaluatePositionPages(this.question, this.initial, minutePages({ minutes }, this.question, until, this.signal),
+      {
+        amendments: this.amendments,
+        manualExitAt,
+        onObservedMinute: (bar, filledHere) => {
+          last = bar;
+          if (filledHere || this.boundaries.has(bar.end) || bar.end <= introEnd) {
+            this.closes.set(bar.end, bar.c);
+          }
+        },
+      });
+    if (last?.end === result.end) this.closes.set(last.end, last.c);
+    return result;
   }
 }

@@ -118,7 +118,7 @@ def main():
     generator = sub.add_parser("export")
     generator.add_argument("--data-root", type=Path, default=MARKET / "data")
     generator.add_argument("--output", type=Path, default=DEFAULT)
-    generator.add_argument("--symbols", default="EURUSD")
+    generator.add_argument("--symbols", default="XAUUSD", help="Comma-separated symbols (default: %(default)s)")
     generator.add_argument("--frames", default=",".join(DEFAULT_FRAMES))
     generator.add_argument("--start", required=True)
     generator.add_argument("--end", required=True)

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { Bar, Frame, SampleRequest } from '../../src/data/schema'
 import { FixtureProvider } from '../../src/data/providers/fixture'
+import { finishReplay } from './replay-clock'
 
 const workbench = (page: Page) => page.getByTestId('workbench')
 const chart = (page: Page) => page.getByTestId('training-chart')
@@ -8,20 +9,6 @@ const chart = (page: Page) => page.getByTestId('training-chart')
 async function decision(page: Page) {
   await expect(workbench(page)).toHaveAttribute('data-phase', 'decision', { timeout: 20_000 })
   await expect(page.getByTestId('chart-ohlc')).toBeVisible()
-}
-
-async function finishReplay(page: Page) {
-  const end = page.getByTestId('replay-end')
-  const result = page.locator('[data-testid="workbench"][data-phase="result"]')
-  await expect(end.or(result).first()).toBeVisible()
-  if (await end.isVisible()) {
-    try {
-      await end.click({ timeout: 2_000 })
-    } catch (error) {
-      if (!await result.isVisible()) throw error
-    }
-  }
-  await expect(workbench(page)).toHaveAttribute('data-phase', 'result')
 }
 
 async function changeFrame(page: Page, frame: Frame) {
@@ -159,16 +146,18 @@ test('settings, symbols, indicators and results survive a page reload', async ({
   await approveQuestionChange(page)
   await expect(chart(page)).toHaveClass(/training-chart--light/)
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  const previous = await workbench(page).getAttribute('data-question')
   await page.getByTestId('symbol-picker').click()
   const symbols = page.getByRole('dialog', { name: 'Instruments' })
-  await symbols.getByLabel('Asset class').selectOption('metals')
-  await symbols.getByLabel('Search symbol or name').fill('xau')
-  await symbols.getByRole('button', { name: 'Add favorite: XAUUSD' }).click()
+  await symbols.getByLabel('Asset class').selectOption('fx')
+  await symbols.getByLabel('Search symbol or name').fill('usdjpy')
+  await symbols.getByRole('button', { name: 'Add favorite: USDJPY' }).click()
   await symbols.getByRole('button', { name: 'Favorites' }).click()
-  await symbols.getByRole('button', { name: /^XAUUSD/ }).click()
+  await symbols.getByRole('button', { name: /^USDJPY/ }).click()
   await approveQuestionChange(page)
   await decision(page)
-  await expect(workbench(page)).toHaveAttribute('data-question', /^XAUUSD:/)
+  await expect(workbench(page)).toHaveAttribute('data-question', /^USDJPY:/)
+  await expect(workbench(page)).not.toHaveAttribute('data-question', previous!)
 
   const indicators = page.getByRole('dialog', { name: 'Indicators' })
   await page.getByTestId('indicators').click()
@@ -195,7 +184,7 @@ test('settings, symbols, indicators and results survive a page reload', async ({
   await page.reload()
   await decision(page)
   await expect(chart(page)).toHaveClass(/training-chart--light/)
-  await expect(workbench(page)).toHaveAttribute('data-question', /^XAUUSD:/)
+  await expect(workbench(page)).toHaveAttribute('data-question', /^USDJPY:/)
   await expect(chart(page)).toHaveAttribute('data-indicator-count', String(countBefore + 1))
   await page.getByTestId('nav-stats').click()
   await expect(total).toHaveText('1')
@@ -216,9 +205,9 @@ test('settings, symbols, indicators and results survive a page reload', async ({
   await expect(chart(page)).toHaveAttribute('data-indicator-count', String(countBefore))
   await page.getByTestId('symbol-picker').click()
   await symbols.getByRole('button', { name: 'Favorites' }).click()
-  await expect(symbols.getByRole('button', { name: 'Remove favorite: XAUUSD' })).toBeVisible()
+  await expect(symbols.getByRole('button', { name: 'Remove favorite: USDJPY' })).toBeVisible()
   await symbols.getByRole('button', { name: 'Recently used' }).click()
-  await expect(symbols.getByRole('button', { name: /^XAUUSD/ })).toBeVisible()
+  await expect(symbols.getByRole('button', { name: /^USDJPY/ })).toBeVisible()
 })
 
 test('phone layout keeps the chart and decision controls usable by touch', async ({ browser, baseURL }) => {
@@ -270,7 +259,7 @@ test('browser tabs share result changes without crossing data sources', async ({
 test('future-only price spikes do not change pre-answer candles, indicators, scale, or statistics', async ({ browser, baseURL }) => {
   const provider = new FixtureProvider()
   const start = Date.UTC(2020, 0, 2, 14) / 1000
-  const input: SampleRequest = { symbol: 'EURUSD', base: 'M5', history: 200, warmup: 100, horizon: 10, start, end: start + 301 }
+  const input: SampleRequest = { symbol: 'XAUUSD', base: 'M5', history: 200, warmup: 100, horizon: 10, start, end: start + 301 }
   const question = await provider.random(input)
   const instruments = await provider.instruments()
   const displaced = (bar: Bar) => ({ ...bar, o: bar.o * 100000, h: bar.h * 100000, l: bar.l * 100000, c: bar.c * 100000 })
@@ -286,6 +275,7 @@ test('future-only price spikes do not change pre-answer candles, indicators, sca
             await route.fulfill({ json: { version: question.version, instruments } })
             return
           case '/api/random':
+            expect(route.request().postDataJSON()).toMatchObject({ symbol: input.symbol, base: input.base })
             await route.fulfill({ json: altered ? { ...question, future: question.future.map(displaced) } : question })
             return
           case '/api/view': {
@@ -302,6 +292,7 @@ test('future-only price spikes do not change pre-answer candles, indicators, sca
       })
       await page.goto('/?provider=local')
       await decision(page)
+      await expect(workbench(page)).toHaveAttribute('data-question', question.id)
       const captures = []
       for (const frame of ['M5', 'H4', 'M1'] as const) {
         await changeFrame(page, frame)

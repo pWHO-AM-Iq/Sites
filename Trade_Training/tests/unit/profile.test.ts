@@ -30,6 +30,23 @@ function sharedStorage() {
 }
 
 describe('profile', () => {
+  it.each([undefined, null, ''])('defaults an unset symbol (%s) to XAUUSD without discarding the profile', async (symbol) => {
+    const saved = { version: 1, settings: { language: 'en', symbol }, results: [sample], recent: ['EURUSD'] }
+    const store = createProfileStore({ read: async () => saved, update: async (change) => change(saved) })
+    await store.getState().hydrate()
+    expect(store.getState()).toMatchObject({
+      settings: { symbol: 'XAUUSD', language: 'en' },
+      results: [sample], recent: ['EURUSD'],
+    })
+  })
+
+  it.each(['EURUSD', 'USDJPY'])('preserves the saved %s selection and the latest history', async (symbol) => {
+    const saved = { version: 1, settings: { symbol }, results: [sample], recent: [symbol] }
+    const store = createProfileStore({ read: async () => saved, update: async (change) => change(saved) })
+    await store.getState().hydrate()
+    expect(store.getState()).toMatchObject({ settings: { symbol }, results: [sample], recent: [symbol] })
+  })
+
   it('restores the profile after serialized reads and writes', async () => {
     const storage = sharedStorage()
     const initial = createProfileStore(storage).getState()
