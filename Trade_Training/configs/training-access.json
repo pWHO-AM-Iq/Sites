@@ -3,5 +3,8 @@
     "freeBars": 100,
     "paidMaxBars": 500,
     "technicalMaxBars": 5000
+  },
+  "advertising": {
+    "cooldownSeconds": 300
   }
 }

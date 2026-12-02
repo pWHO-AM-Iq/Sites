@@ -79,7 +79,7 @@ test('direction replay preserves the question and hides dates across chart frame
   await expect(workbench(page)).not.toHaveAttribute('data-question', next)
 })
 
-test('position validates numeric levels and locks the overlay at confirmation', async ({ page }) => {
+test('position keeps the entry fixed and exposes replay exits until settlement', async ({ page }) => {
   await page.goto('/?provider=fixture')
   await decision(page)
   await page.getByTestId('mode-position').click()
@@ -103,7 +103,10 @@ test('position validates numeric levels and locks the overlay at confirmation', 
   await tp.fill(original)
   await expect(page.getByTestId('confirm-position')).toBeEnabled()
   await page.getByTestId('confirm-position').click()
-  await expect(chart(page)).toHaveAttribute('data-position', 'locked')
+  await expect(workbench(page)).toHaveAttribute('data-phase', 'replay')
+  await expect(page.getByTestId('input-entry')).toHaveCount(0)
+  await expect(page.getByTestId('input-replay-tp')).toBeVisible()
+  await expect(page.getByTestId('input-replay-sl')).toBeVisible()
   await page.getByTestId('settings').click()
   const settings = page.getByRole('dialog', { name: '設定' })
   await expect(settings.getByLabel('予測本数')).toHaveCount(0)

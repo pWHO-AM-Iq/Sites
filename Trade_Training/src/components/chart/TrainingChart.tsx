@@ -166,7 +166,7 @@ export const TrainingChart = forwardRef<ChartHandle, TrainingChartProps>(
         priceLineVisible: false,
         lastValueVisible: true,
       });
-      const overlay = new ChartOverlay();
+      const overlay = new ChartOverlay(() => runtime.current?.refreshViewport());
       candles.attachPrimitive(overlay);
       const markers = createSeriesMarkers(candles, [], { autoScale: false });
       const interactions = new ChartInteractions(

@@ -100,6 +100,23 @@ test('a fill beyond visible bars leaves the locked order and price scale unchang
   expect((await chart(page).screenshot()).equals(before)).toBe(true);
 });
 
+test('a break-even stop can still be dragged away from a locked entry', async ({ page }) => {
+  await openFixture(page);
+  await page.getByTestId('fixture-breakeven').click();
+  await expect(canvas(page)).toHaveAttribute('data-handle-sl-y', /[0-9]/);
+  const state = async () => JSON.parse((await page.getByTestId('fixture-position-output').innerText()));
+  const before = await state();
+  const bounds = await plot(page);
+  const x = bounds.x + await attribute(canvas(page), 'handle-x');
+  const y = bounds.y + await attribute(canvas(page), 'handle-sl-y');
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 12, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await state()).sl).toBeLessThan(before.entry);
+  expect((await state()).entry).toEqual(before.entry);
+});
+
 test('drags entry, TP, SL and position width on the canvas with mouse and touch', async ({ page, browser }) => {
   await openFixture(page);
   const launch = async (p: Page) => {
@@ -202,18 +219,18 @@ test('dragging the entry line edits the pending order used by the workbench', as
   await page.mouse.up();
   await expect.poll(async () => Number(await entry.inputValue()), { timeout: 3000 }).toBeLessThan(initial);
   const planned = Number(await entry.inputValue());
-  await expect(page.getByTestId('input-tp')).toHaveValue(tp);
-  await expect(page.getByTestId('input-sl')).toHaveValue(sl);
+  expect(Number(await page.getByTestId('input-tp').inputValue()) - planned).toBeCloseTo(Number(tp) - initial, 5);
+  expect(Number(await page.getByTestId('input-sl').inputValue()) - planned).toBeCloseTo(Number(sl) - initial, 5);
   const lockedY = bounds.y + await attribute(canvas(page), 'handle-entry-y');
   await page.getByTestId('confirm-position').click();
   await expect(work).toHaveAttribute('data-phase', 'replay');
   const lockedPlan = page.getByTestId('locked-position');
-  const plannedTerms = await lockedPlan.innerText();
+  const plannedTerms = await lockedPlan.locator('.order-planned').innerText();
   await page.mouse.move(x, lockedY);
   await page.mouse.down();
   await page.mouse.move(x, lockedY - 25, { steps: 5 });
   await page.mouse.up();
-  expect(await lockedPlan.innerText()).toBe(plannedTerms);
+  expect(await lockedPlan.locator('.order-planned').innerText()).toBe(plannedTerms);
   await expect(canvas(page)).not.toHaveAttribute('data-handle-entry-y', /.+/);
   await page.getByTestId('replay-end').click();
   const displayed = await page.getByTestId('result-planned-entry').innerText();
@@ -235,10 +252,24 @@ test('workbench wires its drawing tools and position inputs to the chart', async
   await expect(page.getByTestId('workbench')).toHaveAttribute('data-ready', 'true');
   await expect(page.getByTestId('fixed-position-horizon')).toContainText('100');
   await expect(page.getByTestId('input-max-bars')).toHaveCount(0);
-  await page.getByTestId('order-stop').click();
-  await expect(page.getByTestId('order-stop')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByTestId('order-limit').click();
-  await expect(page.getByTestId('order-limit')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('order-stop')).toHaveCount(0);
+  await expect(page.getByTestId('order-limit')).toHaveCount(0);
+  await expect(page.getByTestId('automatic-order-kind')).toContainText(/指値|Limit/);
+  const entryInput = page.getByTestId('input-entry');
+  const previousEntry = await entryInput.inputValue();
+  for (const side of ['SHORT', 'LONG', 'SHORT', 'LONG']) {
+    await page.getByTestId('side-' + side).click();
+    await expect(entryInput).toHaveCount(1);
+    await expect(entryInput).toHaveValue(previousEntry);
+    await expect(page.getByTestId('input-tp')).toHaveCount(1);
+    await expect(page.getByTestId('input-sl')).toHaveCount(1);
+  }
+  await page.getByTestId('use-decision-price').click();
+  await expect(page.getByTestId('automatic-order-kind')).toContainText(/成行|Market/);
+  await entryInput.fill(String(Number(previousEntry) + 0.02));
+  await expect(page.getByTestId('automatic-order-kind')).toContainText(/逆指値|Stop/);
+  await entryInput.fill(previousEntry);
+  await entryInput.press('Enter');
   const tp = page.getByTestId('input-tp');
   await expect(tp).toBeVisible();
   await expect(canvas(page)).toHaveAttribute('data-handle-tp-y', /[0-9]/);
@@ -258,8 +289,34 @@ test('workbench wires its drawing tools and position inputs to the chart', async
   await expect(page.getByTestId('revealed-fill-price')).toHaveCount(0);
   await expect(page.getByTestId('result-fill-time')).toHaveCount(0);
   await expect(tp).toHaveCount(0);
-  await expect(chart(page)).toHaveAttribute('data-position', 'locked');
-  await expect(canvas(page)).not.toHaveAttribute('data-handle-tp-y', /.+/);
+  await expect(chart(page)).toHaveAttribute('data-position', 'editable');
+  await expect(canvas(page)).toHaveAttribute('data-handle-tp-y', /.+/);
+  await expect(canvas(page)).not.toHaveAttribute('data-handle-entry-y', /.+/);
+  const effectiveTP = await page.getByTestId('input-replay-tp').inputValue();
+  const replayTP = page.getByTestId('input-replay-tp');
+  await page.getByTestId('replay-toggle').click();
+  await replayTP.focus();
+  await expect(page.getByTestId('replay-toggle')).toHaveAttribute('aria-label', /再生|Play/);
+  await replayTP.fill('-999');
+  await replayTP.press('Enter');
+  await expect(replayTP).toHaveValue(effectiveTP);
+  await expect(replayTP).toHaveAttribute('aria-invalid', 'true');
+  const raisedTP = String(Number(effectiveTP) + 0.03);
+  await replayTP.fill(raisedTP);
+  await replayTP.press('Enter');
+  await expect.poll(async () => Number(await replayTP.inputValue())).toBeCloseTo(Number(raisedTP), 4);
+  const originalForDrag = Number(await replayTP.inputValue());
+  const exitBox = await plot(page);
+  const exitX = exitBox.x + await attribute(canvas(page), 'handle-x');
+  const exitY = exitBox.y + await attribute(canvas(page), 'handle-tp-y');
+  await page.getByTestId('replay-toggle').click();
+  await page.mouse.move(exitX, exitY);
+  await page.mouse.down();
+  await expect(page.getByTestId('replay-toggle')).toHaveAttribute('aria-label', /再生|Play/);
+  expect(Number(await replayTP.inputValue())).toBe(originalForDrag);
+  await page.mouse.move(exitX, exitY - 12, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await replayTP.inputValue())).toBeGreaterThan(originalForDrag);
   const lockedBox = await plot(page);
   await page.getByTestId('tool-horizontal').click();
   await page.mouse.click(lockedBox.x + lockedBox.w * .4, lockedBox.y + lockedBox.h * .4);
@@ -296,6 +353,7 @@ test('workbench reveals the fill only after its M1 and separates expiry from a f
   await page.getByTestId('replay-step').click();
   await expect(page.getByTestId('position-entry-status')).toHaveAttribute('data-state', 'filled');
   await expect(page.getByTestId('revealed-fill-price')).toBeVisible();
+  await expect(page.getByTestId('close-position')).toBeVisible();
   await expect(page.getByTestId('result-fill-time')).toHaveCount(0);
   await page.getByTestId('replay-end').click();
   await expect(page.getByTestId('grade')).toHaveText(/約定後の時間切れ|Time exit after fill/);
@@ -307,6 +365,7 @@ test('workbench reveals the fill only after its M1 and separates expiry from a f
   await ready();
   const orderAt = Number(await workbench.getAttribute('data-cutoff'));
   await plan(0.5);
+  await expect(page.getByTestId('close-position')).toHaveCount(0);
   await page.getByTestId('replay-end').click();
   await expect(page.getByTestId('grade')).toHaveText(/未約定で失効|Expired without a fill/);
   await expect(page.getByTestId('result-fill-price')).toHaveCount(0);
@@ -314,4 +373,43 @@ test('workbench reveals the fill only after its M1 and separates expiry from a f
   await expect(page.getByTestId('result-end-time')).toHaveAttribute('datetime', /T.*Z$/);
   await expect(workbench).toHaveAttribute('data-cutoff', String(orderAt + 100 * 300));
   await expect(page.getByTestId('replay-step')).toHaveCount(0);
+
+  await page.getByTestId('next-question').click();
+  await ready();
+  const newReference = Number((await page.getByTestId('decision-price').textContent())?.replaceAll(',', ''));
+  await plan(newReference - 0.000001);
+  await expect(page.getByTestId('close-position')).toHaveCount(0);
+  await page.getByTestId('replay-step').click();
+  await expect(page.getByTestId('position-entry-status')).toHaveAttribute('data-state', 'filled');
+  await page.getByTestId('close-position').click();
+  await expect(page.getByTestId('grade')).toHaveText(/手動決済|Manual exit/);
+  await expect(page.getByTestId('result-fill-price')).toBeVisible();
+  await page.getByTestId('next-question').click();
+  await expect(page.getByTestId('set-summary')).toBeVisible();
+  await expect(page.getByTestId('next-set')).toBeVisible();
+});
+
+test('position fields fit a narrow screen and preserve signed decimal typing', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 730 });
+  await page.goto('/?provider=fixture');
+  await expect(page.getByTestId('workbench')).toHaveAttribute('data-ready', 'true');
+  await page.getByTestId('mode-position').click();
+  await page.getByTestId('confirm-change').click();
+  const entry = page.getByTestId('input-entry');
+  await entry.fill('-123456.');
+  await expect(entry).toHaveValue('-123456.');
+  await entry.press('1');
+  await entry.press('2');
+  await expect(entry).toHaveValue('-123456.12');
+  await entry.press('Tab');
+  await expect(entry).toHaveValue('-123456.12');
+  await entry.fill('－１２３，４５６．７８');
+  await entry.press('Tab');
+  await expect(entry).toHaveValue('-123456.78');
+  await page.locator('.position-editor .cost-details summary').click();
+  await expect(page.getByTestId('input-risk')).toBeVisible();
+  await expect(page.getByTestId('input-spread')).toBeVisible();
+  expect(await page.locator('.control-panel').evaluate(panel =>
+    panel.scrollWidth <= panel.clientWidth && document.documentElement.scrollWidth <= window.innerWidth,
+  )).toBe(true);
 });

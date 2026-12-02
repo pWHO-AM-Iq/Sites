@@ -870,13 +870,21 @@ select option {
   color: var(--secondary);
 }
 .order-choices {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  display: block;
 }
-.side-switch .order-selected {
-  background: var(--amber-bg, var(--surface));
+.order-kind-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+.order-kind-note button {
+  padding: 0;
   color: var(--amber);
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .evaluation-window {
   display: grid;
@@ -957,11 +965,41 @@ select option {
 .number-field input {
   width: 100%;
   min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.number-field select {
+  width: 100%;
+  min-width: 0;
+}
+.price-field--entry {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.price-field--entry input {
+  font-size: 14px;
+  padding-block: 7px;
+}
+.number-field > .error-line {
+  grid-column: 1 / -1;
+}
+.order-playback > small {
+  color: var(--secondary);
+  line-height: 1.55;
+}
+.set-summary > p {
+  margin: 6px 0 12px;
+  color: var(--secondary);
 }
 .field-pair {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
+}
+@media (max-width: 360px) {
+  .field-pair:has(.price-field) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .field-pair .number-field {
   display: grid;

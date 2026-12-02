@@ -1,6 +1,6 @@
 import { FRAMES, type Frame, type Question } from '../data/schema';
 import type { DirectionResult } from './direction';
-import type { PositionResult } from './position';
+import { inferOrderKind, type PositionAmendment, type PositionResult } from './position';
 
 interface RecordMeta {
   readonly id: string;
@@ -16,7 +16,7 @@ export interface DirectionRecord extends RecordMeta {
   readonly answerMs: number;
 }
 
-type LegacyPositionOutcome = Exclude<PositionResult['outcome'], 'expired'>;
+type LegacyPositionOutcome = Exclude<PositionResult['outcome'], 'expired' | 'manual'>;
 type LegacyPositionReason = Extract<
   PositionResult['reason'],
   'target' | 'stop' | 'mixed' | 'gap' | 'missing' | 'timeout'
@@ -28,7 +28,14 @@ type PositionCore = Pick<
 type LegacyPositionCore = PositionCore & { outcome: LegacyPositionOutcome; reason: LegacyPositionReason };
 type LegacyPositionResult = LegacyPositionCore &
   Partial<Record<Exclude<keyof PositionResult, keyof LegacyPositionCore>, never>>;
-type ArchivedPositionResult = PositionResult | LegacyPositionResult;
+const managementFields = ['initialTp', 'initialSl', 'finalTp', 'finalSl', 'amendments'] as const;
+type ManagementField = (typeof managementFields)[number];
+type PendingPositionResult = Omit<PositionResult, ManagementField | 'orderKind' | 'outcome' | 'reason'> & {
+  orderKind: Exclude<PositionResult['orderKind'], 'market'>;
+  outcome: Exclude<PositionResult['outcome'], 'manual'>;
+  reason: Exclude<PositionResult['reason'], 'manual'>;
+} & Partial<Record<ManagementField, never>>;
+type ArchivedPositionResult = PositionResult | PendingPositionResult | LegacyPositionResult;
 
 export interface PositionRecord<Result extends ArchivedPositionResult = ArchivedPositionResult>
   extends RecordMeta {
@@ -175,6 +182,7 @@ export interface PositionSummary {
   tp: number;
   sl: number;
   timeout: number;
+  manual: number;
   ambiguous: number;
 }
 
@@ -182,7 +190,7 @@ export function summarizePositions(records: readonly TrainingRecord[]): Position
   const positions = sorted(
     records.filter((record): record is PositionRecord => record.mode === 'position'),
   );
-  const outcomes = { tp: 0, sl: 0, timeout: 0, ambiguous: 0, expired: 0, uncertain: 0 };
+  const outcomes = { tp: 0, sl: 0, timeout: 0, manual: 0, ambiguous: 0, expired: 0, uncertain: 0 };
   let fills = 0;
   let wins = 0;
   let losses = 0;
@@ -297,6 +305,36 @@ const pendingFields = [
   'orderKind', 'referencePrice', 'tp', 'sl', 'entryStatus', 'fillPrice', 'fillAt', 'actualRisk',
 ] as const;
 
+function parseManagement(
+  value: UnknownRecord,
+  order: { tp: number; sl: number; at: number; entry: number; fillAt: number | null; end: number; side: PositionResult['side'] },
+): Pick<PositionResult, ManagementField> | undefined | null {
+  if (!managementFields.some((field) => Object.hasOwn(value, field))) return undefined;
+  const { initialTp, initialSl, finalTp, finalSl, amendments } = value;
+  if (initialTp !== order.tp || initialSl !== order.sl || !Array.isArray(amendments)) return null;
+  const sanitized: PositionAmendment[] = [];
+  let previous = order.at;
+  let activeTp = order.tp;
+  let activeSl = order.sl;
+  for (const amendment of amendments) {
+    if (!isObject(amendment)) return null;
+    const { at, tp, sl } = amendment;
+    if (
+      !timestamp(at) || at < previous || at > order.end || (at - order.at) % 60 !== 0 ||
+      !bounded(tp) || !bounded(sl) || (order.side === 'LONG' ? tp <= sl : tp >= sl)
+    ) return null;
+    if ((order.fillAt === null || at < order.fillAt) &&
+      (order.side === 'LONG' ? !(tp > order.entry && order.entry > sl) : !(tp < order.entry && order.entry < sl))
+    ) return null;
+    previous = at;
+    activeTp = tp;
+    activeSl = sl;
+    sanitized.push({ at, tp, sl });
+  }
+  if (finalTp !== activeTp || finalSl !== activeSl) return null;
+  return { initialTp, initialSl, finalTp, finalSl, amendments: sanitized };
+}
+
 function parsePosition(value: unknown): ArchivedPositionResult | null {
   if (!isObject(value)) return null;
   const { side, entry, exit, outcome, reason, at, end, pnl, r, rr, maxBars } = value;
@@ -325,14 +363,14 @@ function parsePosition(value: unknown): ArchivedPositionResult | null {
   const legacyAmbiguity = outcome === 'ambiguous' &&
     (reason === 'mixed' || reason === 'gap' || reason === 'missing');
 
-  if (!pendingFields.some((field) => Object.hasOwn(value, field))) {
+  if (![...pendingFields, ...managementFields].some((field) => Object.hasOwn(value, field))) {
     if ((unresolved && legacyAmbiguity) || (resolved && validExit)) return { ...core, outcome, reason };
     return null;
   }
 
   const { orderKind, referencePrice, tp, sl, entryStatus, fillPrice, fillAt, actualRisk } = value;
   if (
-    (orderKind !== 'limit' && orderKind !== 'stop') ||
+    (orderKind !== 'limit' && orderKind !== 'stop' && orderKind !== 'market') ||
     !bounded(referencePrice) || !bounded(tp) || !bounded(sl) ||
     !nullable(fillPrice) || !nullable(actualRisk) ||
     (fillAt !== null && (!timestamp(fillAt) || fillAt <= at || fillAt > end)) ||
@@ -341,32 +379,51 @@ function parsePosition(value: unknown): ArchivedPositionResult | null {
   const long = side === 'LONG';
   const risesToEntry = long === (orderKind === 'stop');
   if (
-    (risesToEntry ? entry <= referencePrice : entry >= referencePrice) ||
+    inferOrderKind(side, entry, referencePrice) !== orderKind ||
     (long ? !(tp > entry && entry > sl) : !(tp < entry && entry < sl))
   ) return null;
 
   const order = { ...core, orderKind, referencePrice, tp, sl, fillPrice, fillAt, actualRisk } as const;
+  const management = parseManagement(value, order);
+  if (management === null || (orderKind === 'market' && management === undefined)) return null;
+  if (management && rr !== Math.abs(tp - entry) / Math.abs(entry - sl)) return null;
+  function archive(
+    entryStatus: PositionResult['entryStatus'],
+    outcome: PositionResult['outcome'],
+    reason: PositionResult['reason'],
+  ): ArchivedPositionResult | null {
+    if (management) return { ...order, ...management, entryStatus, outcome, reason };
+    if (order.orderKind === 'market' || outcome === 'manual' || reason === 'manual') return null;
+    return { ...order, orderKind: order.orderKind, entryStatus, outcome, reason };
+  }
   const noFill = fillPrice === null && fillAt === null && actualRisk === null;
   if (entryStatus === 'unfilled') {
-    return unresolved && noFill && end > at && outcome === 'expired' && reason === 'expired'
-      ? { ...order, entryStatus, outcome, reason } : null;
+    return orderKind !== 'market' && unresolved && noFill && end > at && outcome === 'expired' && reason === 'expired'
+      ? archive(entryStatus, outcome, reason) : null;
   }
   if (entryStatus === 'uncertain') {
     return unresolved && noFill && outcome === 'ambiguous' && (reason === 'gap' || reason === 'missing')
-      ? { ...order, entryStatus, outcome, reason } : null;
+      ? archive(entryStatus, outcome, reason) : null;
   }
   if (
     entryStatus !== 'filled' || fillPrice === null || fillAt === null ||
-    (risesToEntry ? fillPrice < entry : fillPrice > entry)
+    (management !== undefined && (fillAt - at) % 60 !== 0) ||
+    (orderKind === 'market' ? fillAt !== at + 60 : (risesToEntry ? fillPrice < entry : fillPrice > entry))
   ) return null;
 
-  if (resolved && validExit && actualRisk !== null && r === pnl / actualRisk) {
-    return { ...order, entryStatus, outcome, reason };
+  const originalRiskPnl = exit !== null && pnl !== null && r !== null && actualRisk !== null &&
+    Math.sign(pnl) === Math.sign(r) && r === pnl / actualRisk;
+  const manualExit = outcome === 'manual' && reason === 'manual' && management !== undefined &&
+    (end - at) % 60 === 0 && exit !== null &&
+    (long ? management.finalSl < exit && exit < management.finalTp
+      : management.finalTp < exit && exit < management.finalSl);
+  if (originalRiskPnl && resolved && (validExit || manualExit)) {
+    return archive(entryStatus, outcome, reason);
   }
   const filledAmbiguity = outcome === 'ambiguous' &&
     (legacyAmbiguity || reason === 'entry-gap' || reason === 'entry-mixed');
   if (unresolved && filledAmbiguity && (actualRisk !== null || reason === 'entry-gap')) {
-    return { ...order, entryStatus, outcome, reason };
+    return archive(entryStatus, outcome, reason);
   }
   return null;
 }

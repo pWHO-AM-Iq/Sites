@@ -20,7 +20,7 @@ export function getProvider() {
 }
 
 export async function* minutePages(
-  data: MarketDataProvider,
+  data: Pick<MarketDataProvider, 'minutes'>,
   q: Question,
   until: number,
   signal?: AbortSignal,

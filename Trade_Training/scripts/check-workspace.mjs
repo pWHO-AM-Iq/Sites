@@ -238,16 +238,22 @@ try {
       await page.waitForSelector('[data-testid="grade"]');
       if (i < 9) {
         const before = await page.getByTestId('workbench').getAttribute('data-question');
+        const setBoundary = i === 4;
+        if (setBoundary) {
+          await page.getByTestId('next-question').click();
+          await page.getByTestId('set-summary').waitFor();
+        }
         const timing = await act(
           page,
-          'next-question',
+          setBoundary ? 'next-set' : 'next-question',
           '[data-testid="workbench"][data-phase="decision"]',
           'data-ready',
           'true',
         );
         if ((await page.getByTestId('workbench').getAttribute('data-question')) === before)
           throw Error('question repeated');
-        next.push(round(timing));
+        if (setBoundary) result.next_set_ms = round(timing);
+        else next.push(round(timing));
       }
     }
     result.next_question_ms = { samples: next, median: round(median(next)) };
@@ -257,6 +263,7 @@ try {
         api = all.filter((r) => new URL(r.name).pathname.startsWith('/api/'));
       return {
         questions: 10,
+        sets: 2,
         api_requests: api.length,
         api_encoded_bytes: api.reduce((n, r) => n + r.encodedBodySize, 0),
         all_resource_requests: all.length,
@@ -266,20 +273,28 @@ try {
     await sampleProcesses();
     await page.getByTestId('mode-position').click();
     await ready(page);
-    await page.getByTestId('chart-canvas').waitFor();
-    const box = await page.getByTestId('chart-canvas').boundingBox();
+    await page.getByRole('button', { name: '最新位置に戻す' }).click();
     await page.waitForFunction(
       () => Number(document.querySelector('[data-testid="chart-canvas"]').dataset.handleX) > 0,
     );
-    const data = await page.getByTestId('chart-canvas').evaluate((el) => ({ ...el.dataset }));
-    const x = box.x + Number(data.handleX),
-      y = box.y + Number(data.handleTpY);
+    await settled(page);
+    const { x, y, travel } = await page.getByTestId('chart-canvas').evaluate((el) => {
+      const data = el.dataset;
+      const box = el.getBoundingClientRect();
+      const top = Number(data.handleTpY), height = Number(data.plotHeight);
+      const value = document.querySelector('[data-testid="decision-price"]').textContent;
+      const unit = 10 ** -(value.split('.')[1]?.length ?? 0);
+      const unitPixels = unit * height / (Number(data.priceMax) - Number(data.priceMin));
+      // Move multiple price increments even on older, coarsely quoted samples.
+      const amplitude = Math.min(height / 4, Math.max(18, 4 * unitPixels));
+      return { x: box.x + Number(data.handleX) - 12, y: box.y + top, travel: top > amplitude ? -amplitude : amplitude };
+    });
     const initial = await page.getByTestId('input-tp').inputValue();
     await page.mouse.move(x, y);
     await page.mouse.down();
     result.drag = await monitorFrames(page, async () => {
       for (let i = 1; i <= 60; i++) {
-        await page.mouse.move(x, y - (10 + 8 * Math.sin(i / 10)));
+        await page.mouse.move(x, y + travel * (0.75 + 0.25 * Math.sin(i / 10)));
         await page.waitForTimeout(13);
       }
     });

@@ -51,6 +51,65 @@ describe('archived position records', () => {
     expect(parseRecord(direction)).toEqual(direction);
   });
 
+  it('preserves earlier v1 pending orders without adding management fields', () => {
+    const pending = {
+      ...legacy,
+      id: 'previous-v1-limit',
+      result: {
+        side: 'LONG', orderKind: 'limit', entry: 98, referencePrice: 100, tp: 102, sl: 96,
+        entryStatus: 'filled', fillPrice: 98, fillAt: 660, actualRisk: 100,
+        exit: 103, outcome: 'tp', reason: 'target', at: 600, end: 720, pnl: 250, r: 2.5,
+        rr: 2, maxBars: 2,
+      },
+    };
+    const archive = { version: 1, source: 'histdata', records: [pending] };
+    const restored = importProfileResults(JSON.stringify(archive), 'histdata');
+    expect(JSON.parse(exportProfileResults(restored, 'histdata'))).toEqual(archive);
+  });
+
+  it('archives manual exits and orderly amendments while recognizing realized R against original risk', () => {
+    const market: PositionSettings = { ...order, orderKind: 'market', entry: 100, tp: 106, sl: 96 };
+    const amendments = [{ at: 660, tp: 110, sl: 102 }, { at: 660, tp: 111, sl: 102.5 }];
+    const result = evaluatePosition(question, market, [minute(600, 101, 103, 101, 103)], {
+      amendments,
+      manualExitAt: 660,
+    });
+    const record = makePositionRecord(question, result);
+    expect(result).toMatchObject({
+      tp: 106, sl: 96, initialTp: 106, initialSl: 96, finalTp: 111, finalSl: 102.5, amendments,
+      outcome: 'manual', reason: 'manual', fillPrice: 101, fillAt: 660, end: 660, exit: 103,
+      actualRisk: 125, pnl: 50, r: 0.4, rr: 1.5,
+    });
+    const restored = importProfileResults(exportProfileResults([record], 'fixture'), 'fixture');
+    expect(restored).toEqual([record]);
+    expect(summarizePositions(restored)).toMatchObject({
+      total: 1, completed: 1, manual: 1, tp: 0, sl: 0, wins: 1, cumulativePnl: 50,
+      cumulativeR: 0.4, avgRR: 1.5,
+    });
+    const modified = (fields: object) => ({ ...record, result: { ...result, ...fields } });
+    expect(parseRecord(modified({ initialTp: 107 }))).toBeNull();
+    expect(parseRecord(modified({ finalTp: 110 }))).toBeNull();
+    expect(parseRecord(modified({ fillAt: 600 }))).toBeNull();
+    expect(parseRecord(modified({ amendments: [{ ...amendments[1], at: 600 }] }))).toBeNull();
+    expect(parseRecord(modified({ amendments: [{ ...amendments[1], at: 659 }] }))).toBeNull();
+    expect(parseRecord(modified({ amendments: [{ ...amendments[1], at: 720 }] }))).toBeNull();
+    expect(parseRecord(modified({ amendments: [{ ...amendments[1], sl: 112 }] }))).toBeNull();
+    expect(parseRecord(modified({ r: 2 }))).toBeNull();
+  });
+
+  it('archives pending amendments at the decision and rejects later changes ordered before them', () => {
+    const amendments = [{ at: 600, tp: 103, sl: 95 }, { at: 660, tp: 104, sl: 94 }];
+    const result = evaluatePosition(question, order, future, { amendments });
+    const record = makePositionRecord(question, result);
+    expect(result).toMatchObject({
+      outcome: 'expired', entryStatus: 'unfilled', fillAt: null, amendments, finalTp: 104, finalSl: 94,
+    });
+    expect(parseRecord(record)).toEqual(record);
+    expect(parseRecord({ ...record, result: {
+      ...result, amendments: [...amendments].reverse(), finalTp: 103, finalSl: 95,
+    } })).toBeNull();
+  });
+
   it('round-trips new filled, unfilled and uncertain orders and keeps them distinct in realized statistics', () => {
     const filled = evaluatePosition(question, order, [minute(600, 98), minute(660, 103)]);
     const expired = evaluatePosition(question, order, future);

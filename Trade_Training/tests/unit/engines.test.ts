@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { Bar, Frame, Question } from "../../src/data/schema";
 import {
   calculateIndicator, calculateIndicators, commitDirection, defaultIndicator, evaluatePosition,
-  evaluatePositionPages, exportRecords, gradeDirection, importRecords, indicatorWarmup, initPosition,
-  makeDirectionRecord, makePositionRecord, mergeRecords, parseRecord, positionMetrics, rebuildPartial,
-  replayCutoffs, summarizeDirection, summarizePositions, validatePosition, visibleBars,
+  evaluatePositionPages, exportRecords, gradeDirection, importRecords, indicatorWarmup, inferOrderKind, initPosition,
+  makeDirectionRecord, makePositionRecord, mergeRecords, orderQuotePrecision, parseRecord, positionMetrics, rebuildPartial,
+  replayCutoffs, summarizeDirection, summarizePositions, validatePosition, validatePositionExits, visibleBars,
   type IndicatorKind, type MinutePage, type PositionSettings,
 } from "../../src/engines";
 
@@ -54,7 +54,7 @@ describe("Direction Training", () => {
 
 describe("Position Training", () => {
   it("validates both sides and calculates distance, percent, pips and net simulated amounts", () => {
-    expect(initPosition(q, "LONG")).toMatchObject({ orderKind: "limit", entry: 99.7, mixedHit: "ambiguous" });
+    expect(initPosition(q, "LONG")).toMatchObject({ orderKind: "limit", entry: 99, mixedHit: "ambiguous" });
     expect(positionMetrics(initPosition(q, "SHORT")).rr).toBeCloseTo(2);
     expect(validatePosition({ ...settings, tp: 99 })).toBe("position-levels");
     expect(validatePosition({ ...settings, side: "SHORT" })).toBe("position-levels");
@@ -69,6 +69,91 @@ describe("Position Training", () => {
     expect(validatePosition(settings, 101)).toBeNull();
     expect(validatePosition(settings, 100)).toBe("position-trigger");
     expect(validatePosition(settings, 99)).toBe("position-trigger");
+  });
+
+  it.each([
+    [1.08421, 0.00004, 5], [147.123, 0.004, 3], [41234.5, 0.5, 1],
+    [67.41, 0.04, 2], [-37.63, 0.04, 2], [0, 0, 2],
+  ])("uses visible ranges and observed precision at %s", (reference, range, precision) => {
+    const round = (value: number) => Number(value.toFixed(precision));
+    const anchor = minute(540, reference, reference, round(reference + range), reference);
+    const past = [minute(480, reference, reference, round(reference + range), reference), anchor];
+    const local = { ...q, anchor, past };
+    const long = initPosition(local, "LONG", "limit", precision);
+    const noisy = { ...local, past: [...past, ...q.future], future: q.future.map(bar => ({ ...bar, h: 1e8 })) };
+    expect(initPosition(noisy, "LONG", "limit", precision)).toEqual(long);
+    const scale = 10 ** precision;
+    expect(long.entry).toBe(round(reference - Math.max(1, Math.round(range * scale / 2)) / scale));
+    expect(long.tp).toBe(round(long.entry + 2 * Math.max(10 ** -precision, range)));
+    expect(long.sl).toBe(round(long.entry - Math.max(10 ** -precision, range)));
+    expect(validatePosition(long, reference)).toBeNull();
+    expect(orderQuotePrecision(noisy, precision)).toBe(precision);
+    if (reference !== 0) expect(orderQuotePrecision(noisy)).toBe(precision);
+    expect(validatePosition(initPosition(local, "SHORT", "stop", precision), reference)).toBeNull();
+  });
+
+  it("derives kind from price and fills equal-reference market orders at the next observed open", () => {
+    expect(inferOrderKind("LONG", 100, 101)).toBe("limit");
+    expect(inferOrderKind("LONG", 102, 101)).toBe("stop");
+    expect(inferOrderKind("SHORT", 102, 101)).toBe("limit");
+    expect(inferOrderKind("SHORT", 100, 101)).toBe("stop");
+    expect(inferOrderKind("SHORT", 101, 101)).toBe("market");
+    const market = { ...settings, orderKind: "market" as const, entry: 101, tp: 105, sl: 99 };
+    expect(evaluatePosition(positionQ, market, [minute(600, 102), minute(660, 105, 103)])).toMatchObject({
+      orderKind: "market", entry: 101, fillPrice: 102, fillAt: 660, outcome: "tp", pnl: 150, actualRisk: 150, r: 1,
+    });
+    expect(evaluatePosition(positionQ, market, [minute(660, 102)])).toMatchObject({
+      outcome: "ambiguous", reason: "gap", fillPrice: null,
+    });
+  });
+
+  it("applies bracket edits only after the visible cutoff and retains original sizing and risk", () => {
+    const minutes = [minute(600, 102, 100, 103.5, 100), minute(660, 103, 102)];
+    const adjustments = [{ at: 660, tp: 103, sl: 101 }];
+    expect(validatePositionExits("LONG", 103, 101, 102)).toBeNull();
+    expect(evaluatePosition(positionQ, settings, minutes, { amendments: adjustments })).toMatchObject({
+      outcome: "tp", end: 720, exit: 103, tp: 104, sl: 98, initialTp: 104, initialSl: 98,
+      finalTp: 103, finalSl: 101, amendments: adjustments, pnl: 150, actualRisk: 100, r: 1.5,
+    });
+    expect(() => evaluatePosition(positionQ, settings, minutes, { amendments: [{ at: 660, tp: 102, sl: 101 }] })).toThrow("position-levels");
+    expect(() => evaluatePosition(positionQ, settings, minutes, { amendments: [{ at: 659, tp: 103, sl: 101 }] })).toThrow("position-amendment-time");
+  });
+
+  it("allows pending bracket edits from decision and uses active brackets at the later fill", () => {
+    const edits = [{ at: 600, tp: 100.5, sl: 95 }, { at: 660, tp: 103, sl: 96 }];
+    const waiting = minute(600, 102, 101);
+    const gap = minute(660, 102, 98);
+    expect(evaluatePosition(positionQ, settings, [waiting, gap], { amendments: edits, manualExitAt: 720 })).toMatchObject({
+      amendments: edits, initialSl: 98, finalSl: 96, entryStatus: "filled", fillPrice: 98, actualRisk: 100,
+      outcome: "manual", pnl: 200, r: 2,
+    });
+    expect(evaluatePosition(positionQ, settings, [waiting, minute(660, 102, 97)], { amendments: edits, manualExitAt: 720 }))
+      .toMatchObject({ fillPrice: 97, actualRisk: 50, outcome: "manual", pnl: 250, r: 5 });
+    expect(() => evaluatePosition(positionQ, settings, [waiting], { manualExitAt: 660 })).toThrow("position-manual-unfilled");
+    expect(() => evaluatePosition(positionQ, settings, [waiting], { amendments: [{ at: 600, tp: 99, sl: 95 }] }))
+      .toThrow("position-levels");
+  });
+
+  it("closes manually at the last M1 visible close, preserving amendments and natural outcomes", async () => {
+    const filled = minute(600, 102, 100, 103, 100);
+    const options = {
+      amendments: [{ at: 660, tp: 103, sl: 101 }, { at: 660, tp: 103.5, sl: 101 }],
+      manualExitAt: 660,
+    };
+    const withFees = { ...settings, cost: 0.25, spread: 0.25 };
+    const result = evaluatePosition(positionQ, withFees, [filled, minute(660, -100)], options);
+    expect(result).toMatchObject({
+      outcome: "manual", reason: "manual", fillAt: 660, end: 660, exit: 102, pnl: 75,
+      r: 0.75, amendments: options.amendments, finalTp: 103.5, finalSl: 101,
+    });
+    async function* pages(): AsyncIterable<MinutePage> {
+      yield { start: 600, end: 660, bars: [filled] };
+      throw new Error("Manual close must stop before the next page");
+    }
+    expect(await evaluatePositionPages(positionQ, withFees, pages(), options)).toEqual(result);
+    expect(evaluatePosition(positionQ, settings, [minute(600, 104, 100)], options)).toMatchObject({
+      outcome: "tp", amendments: [], finalTp: 104, exit: 104,
+    });
   });
 
   it.each([

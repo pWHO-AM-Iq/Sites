@@ -88,11 +88,33 @@ test('local results survive HTTP cache clearing and restore from JSON after site
       at: 600, end: 660, pnl: 200, r: 2, rr: 2, maxBars: 1,
     },
   };
-  const legacy = JSON.stringify({ version: 1, source: 'fixture', records: [archivedPosition] });
+  const historicalPending = {
+    ...archivedPosition, id: 'v1-pending',
+    result: {
+      side: 'LONG', orderKind: 'limit', entry: 98, referencePrice: 100, tp: 102, sl: 96,
+      entryStatus: 'filled', fillPrice: 98, fillAt: 660, actualRisk: 100,
+      exit: 103, outcome: 'tp', reason: 'target', at: 600, end: 720, pnl: 250, r: 2.5,
+      rr: 2, maxBars: 2,
+    },
+  };
+  const latestManual = {
+    ...archivedPosition, id: 'v1-managed',
+    result: {
+      side: 'LONG', orderKind: 'market', entry: 100, referencePrice: 100, tp: 106, sl: 96,
+      entryStatus: 'filled', fillPrice: 101, fillAt: 660, actualRisk: 125,
+      initialTp: 106, initialSl: 96, finalTp: 111, finalSl: 102, amendments: [{ at: 660, tp: 111, sl: 102 }],
+      exit: 103, outcome: 'manual', reason: 'manual', at: 600, end: 660, pnl: 50, r: 0.4,
+      rr: 1.5, maxBars: 2,
+    },
+  };
+  const records = [archivedPosition, historicalPending, latestManual];
+  const backupContents = JSON.stringify({ version: 1, source: 'fixture', records });
   await stats.locator('input[type="file"]').setInputFiles({
-    name: 'previous-version-results.json', mimeType: 'application/json', buffer: Buffer.from(legacy),
+    name: 'position-backup.json', mimeType: 'application/json', buffer: Buffer.from(backupContents),
   });
   await stats.getByRole('button', { name: 'ポジション', exact: true }).click();
-  await expect(stats.getByText('損益確定取引数', { exact: true }).locator('..').locator('dd')).toHaveText('1');
-  await expect(stats.getByText('累積損益', { exact: true }).locator('..').locator('dd')).toHaveText('200');
+  await expect(stats.getByText('損益確定取引数', { exact: true }).locator('..').locator('dd')).toHaveText('3');
+  await expect(stats.getByText('累積損益', { exact: true }).locator('..').locator('dd')).toHaveText('500');
+  await expect(stats.getByText('手動決済', { exact: true }).locator('..').locator('dd')).toHaveText('1');
+  await expect.poll(storedResults).toBe(4);
 });

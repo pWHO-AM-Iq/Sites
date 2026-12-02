@@ -162,6 +162,7 @@ function PositionStats({
     ['tp', data.tp],
     ['sl', data.sl],
     ['timeout', data.timeout],
+    ['manualExits', data.manual],
     ['uncertainExits', data.ambiguous],
   ];
   return <MetricGrid metrics={metrics} text={text} number={number} />;

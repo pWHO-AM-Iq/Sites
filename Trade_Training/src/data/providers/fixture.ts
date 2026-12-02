@@ -19,6 +19,8 @@ const FIRST = Date.UTC(1975, 0, 1, 5) / 1000;
 const LAST = Date.UTC(2026, 0, 1, 5) / 1000;
 const BASE: Record<string, number> = { EURUSD: 1.09, USDJPY: 150, XAUUSD: 2350, JPXJPY: 34000 };
 const ASSET: Record<string, string> = { EURUSD: 'fx', USDJPY: 'fx', XAUUSD: 'metals', JPXJPY: 'index' };
+// Display convention for the synthetic generator, which produces continuous floating-point values.
+const FIXTURE_PRECISION: Record<string, number> = { EURUSD: 5, USDJPY: 3, XAUUSD: 2, JPXJPY: 2 };
 const HALF = 720;
 const CYCLE = HALF * 2;
 const market = Object.keys(BASE).map((symbol) => ({
@@ -26,7 +28,7 @@ const market = Object.keys(BASE).map((symbol) => ({
   name: symbol + ' (synthetic)',
   assetClass: ASSET[symbol],
   pip: null,
-  precision: null,
+  precision: FIXTURE_PRECISION[symbol],
   frames: Object.fromEntries(
     FRAMES.map((frame) => {
       const [, first] = bucket(FIRST - 1, frame);

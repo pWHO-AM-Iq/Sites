@@ -24,7 +24,8 @@ import {
 import { Header, DrawingRail, IconButton } from '../components/Toolbar';
 import { TradePanel, outcome } from '../components/TradePanel';
 import { price, priceDifference } from '../components/prices';
-import { Advertising } from '../components/Advertising';
+import { useNextSetInterstitial } from '../components/Advertising';
+import { trackSetEvent } from './setMetrics';
 import { getProvider } from '../data/providers';
 import {
   TrainingChart,
@@ -88,6 +89,17 @@ export default function App() {
     s = useSession(),
     t = copy[settings.language],
     q = s.question;
+  const { nextSet, interstitial } = useNextSetInterstitial({ access: s.access, language: settings.language });
+  function requestNextSet() {
+    const state = useSession.getState();
+    if (state.phase !== 'set-summary') return;
+    const id = state.setId;
+    trackSetEvent(id, state.mode, 'next');
+    nextSet(id, () => {
+      const current = useSession.getState();
+      if (current.phase === 'set-summary' && current.setId === id) void current.load(true);
+    });
+  }
   const [dialog, open] = useState<DialogKey>(null);
   const [confirm, setConfirm] = useState<{ text: string; title: string; go: () => void } | null>(null);
   const confirmDialog = useRef<HTMLDialogElement>(null);
@@ -268,9 +280,14 @@ export default function App() {
   const onPositionChange = useCallback(({ entry, tp, sl, width }: ChartPosition) => {
     const store = useSession.getState();
     const draft = store.position;
-    if (draft && (entry !== draft.entry || tp !== draft.tp || sl !== draft.sl))
-      store.setPosition({ entry, tp, sl });
-    if (width !== store.width) store.setWidth(width);
+    if (!draft) return;
+    if (store.phase === 'replay') {
+      if (tp !== draft.tp || sl !== draft.sl) store.amendExits({ tp, sl });
+    } else if (store.phase === 'decision') {
+      if (entry !== draft.entry) store.setPosition({ entry });
+      else if (tp !== draft.tp || sl !== draft.sl) store.setPosition({ tp, sl });
+      if (width !== store.width) store.setWidth(width);
+    }
   }, []);
   const markers = useMemo<ChartMarker[]>(() => {
     if (!q || !s.chosen) return [];
@@ -295,14 +312,14 @@ export default function App() {
       if (time !== undefined)
         out.push({ t: time, text: t.filledOrder, color: '#64c9a3', position: 'belowBar', shape: 'circle' });
     }
-    if (s.phase === 'result' && s.pending) {
+    if ((s.phase === 'result' || s.phase === 'set-summary') && s.pending) {
       const end = at(s.pending.result.end);
       if (end !== undefined)
         out.push({ t: end, text: t.replayPoint, color: '#9caed0', position: 'aboveBar', shape: 'circle' });
     }
     return out;
   }, [bars, q, s.chosen, s.phase, s.pending, fillTime, t]);
-  const hidden = settings.hideTime && s.phase !== 'result';
+  const hidden = settings.hideTime && s.phase !== 'result' && s.phase !== 'set-summary';
   const shownName = instrument?.name || symbol;
   const last = bars.at(-1),
     prior = bars.at(-2),
@@ -486,7 +503,7 @@ export default function App() {
                   onToolChange={setTool}
                   indicators={calculated}
                   markers={markers}
-                  precision={instrument?.precision}
+                  precision={s.mode === 'position' ? s.quotePrecision : instrument?.precision}
                   sessionKey={q?.id ?? 'loading'}
                   position={
                     s.mode === 'position' && q && s.position
@@ -496,7 +513,8 @@ export default function App() {
                           tp: s.position.tp,
                           sl: s.position.sl,
                           width: s.width,
-                          locked: s.phase !== 'decision',
+                          locked: s.phase !== 'decision' && s.phase !== 'replay',
+                          exitsOnly: s.phase === 'replay',
                           entryState: fill ? 'filled' : s.phase === 'decision' ? 'planned' : 'waiting',
                           fillAt: fill?.at,
                           fillPrice: fill?.price,
@@ -504,6 +522,7 @@ export default function App() {
                       : null
                   }
                   onPositionChange={onPositionChange}
+                  onPositionDragStart={s.beginExitEdit}
                 />
                 {(!ready || viewError) && (
                   <div className="chart-message" role="status">
@@ -564,6 +583,7 @@ export default function App() {
           </section>
           <TradePanel
             instrument={instrument}
+            requestNextSet={requestNextSet}
             requestMode={(mode) => {
               if (mode !== s.mode) guard(() => s.setMode(mode));
             }}
@@ -640,7 +660,7 @@ export default function App() {
             </a>
           </span>
         </footer>
-        <Advertising access={s.access} />
+        {interstitial}
         {profile.persistenceError && <div role="alert">{t.noPersist}</div>}
       </main>
       <Suspense fallback={null}>

@@ -122,7 +122,8 @@ export function SettingsDialog({
                   </select>
                 </label>
               )}
-              {numeric('questionCount')}
+              {numeric('directionSetLength')}
+              {numeric('positionSetLength')}
               <label>
                 {text.speed}
                 <select
@@ -156,6 +157,9 @@ export function SettingsDialog({
                 {text.hideTime}
               </label>
             </div>
+            {(draft.directionSetLength !== stored.directionSetLength || draft.positionSetLength !== stored.positionSetLength) && (
+              <p className="tt-muted">{text.nextSetLength}</p>
+            )}
             {draft.warmup < recommendedWarmup && (
               <p className="tt-muted">{text.warmupWarning(recommendedWarmup)}</p>
             )}

@@ -26,6 +26,8 @@ function App() {
       <button data-testid="fixture-zoom-in" onClick={() => chart.current?.zoomIn()}>Zoom</button>
       <button data-testid="fixture-reset" onClick={() => chart.current?.resetView()}>Reset</button>
       <button data-testid="fixture-position" onClick={() => setPosition(initial)}>Position</button>
+      <button data-testid="fixture-breakeven" onClick={() => setPosition({ ...initial, exitsOnly: true,
+        sl: initial.entry, entryState: 'filled', fillAt: entry.end, fillPrice: entry.c })}>Break-even stop</button>
       <button data-testid="fixture-position-wait" onClick={() => setPosition({ ...initial, locked: true, entryState: 'waiting' })}>Wait</button>
       <button data-testid="fixture-position-future" onClick={() => setPosition({ ...initial, locked: true, entryState: 'filled',
         fillPrice: 50000, fillAt: bars[370].end })}>Future fill</button>

@@ -1,27 +1,31 @@
 import { create } from 'zustand';
 import type { Frame, Instrument, Question, SampleRequest } from '../data/schema';
-import { getProvider, minutePages } from '../data/providers';
+import { getProvider } from '../data/providers';
+import { DEFAULT_SET_LENGTHS, setLength } from '../app/setPolicy';
+import { trackSetEvent } from '../app/setMetrics';
 import { loadTrainingAccess, localAccess, resolvePositionBars, validatePositionBars, type TrainingAccess } from '../app/subscription';
 import {
-  evaluatePositionPages,
+  inferOrderKind,
+  orderQuotePrecision,
   gradeDirection,
   initPosition,
   makeDirectionRecord,
   makePositionRecord,
   indicatorWarmup,
   validatePosition,
+  validatePositionExits,
   type DirectionRecord,
-  type OrderKind,
   type PositionRecord,
   type PositionResult,
   type PositionSettings,
   type TrainingRecord,
 } from '../engines';
 import { useProfile } from './profile';
+import { PositionReplay } from './positionReplay';
 
 export type Mode = 'direction' | 'position';
 export type Choice = 'LONG' | 'SHORT' | 'STAY';
-type Phase = 'loading' | 'decision' | 'grading' | 'replay' | 'result' | 'error';
+type Phase = 'loading' | 'decision' | 'grading' | 'replay' | 'result' | 'set-summary' | 'error';
 
 interface Session {
   access: TrainingAccess;
@@ -32,6 +36,9 @@ interface Session {
   cutoff: number;
   playing: boolean;
   index: number;
+  setId: string;
+  setLength: number;
+  quotePrecision: number;
   history: TrainingRecord[];
   pending: DirectionRecord | PositionRecord<PositionResult> | null;
   position: PositionSettings | null;
@@ -44,11 +51,14 @@ interface Session {
   load(reset?: boolean): Promise<void>;
   setMode(mode: Mode): void;
   setSide(side: 'LONG' | 'SHORT'): void;
-  setOrderKind(kind: OrderKind): void;
-  setPosition(edit: Partial<PositionSettings>): void;
+  setPosition(edit: Partial<Omit<PositionSettings, 'side' | 'orderKind'>>): void;
   setWidth(width: number): void;
   answer(choice: Choice): void;
   confirmPosition(): Promise<void>;
+  beginExitEdit(): void;
+  amendExits(edit: {tp?: number; sl?: number}): boolean;
+  closePosition(): Promise<void>;
+  showSetSummary(): void;
   setPlaying(value: boolean): void;
   advance(instant?: boolean): void;
   clearNotice(): void;
@@ -59,6 +69,45 @@ let active: AbortController | undefined;
 let nextItem: { key: string; request: Promise<Question | null>; abort: AbortController } | undefined;
 let seen: string[] = [];
 let initialized: Promise<void> | undefined;
+let replay: PositionReplay | undefined;
+let pendingAction: symbol | undefined;
+let lastValidEntry: number | undefined;
+
+function quoted(value: number, decimals: number) {
+  return Number(value.toFixed(decimals));
+}
+
+function moveClock(store: Session, pending: NonNullable<Session['pending']>, instant: boolean) {
+  const end = pending.result.end;
+  const question = store.question!;
+  const tick = instant ? end : Math.min(question.future.find(bar => bar.end > store.cutoff)?.end ?? end, end);
+  if (tick < end) {
+    useSession.setState({ cutoff: tick, pending, notice: '' });
+    return;
+  }
+  useSession.setState({ phase: 'result', cutoff: end, playing: false, pending, history: [...store.history, pending], notice: '' });
+  useProfile.getState().recordResult(pending, question.source);
+  if (store.index === store.setLength) trackSetEvent(store.setId, store.mode, 'completed');
+}
+
+async function regradeAndMove(store: Session, instant: boolean, manual = false) {
+  const order = replay;
+  const record = store.pending;
+  if (!order || record?.mode !== 'position') return;
+  const action = Symbol();
+  pendingAction = action;
+  const current = () => pendingAction === action && replay === order && useSession.getState().phase === 'replay';
+  try {
+    const result = await order.evaluate(manual ? store.cutoff : undefined);
+    if (!current()) return;
+    order.dirty = false;
+    moveClock(useSession.getState(), { ...record, result }, instant);
+  } catch (error) {
+    if (current()) useSession.setState({ playing: false, notice: errorCode(error) });
+  } finally {
+    if (pendingAction === action) pendingAction = undefined;
+  }
+}
 
 export function questionHorizon(mode: Mode, access: TrainingAccess, directionBars: number): number {
   return mode === 'position' ? resolvePositionBars(access) : directionBars;
@@ -105,6 +154,9 @@ export const useSession = create<Session>((set, get) => ({
   cutoff: 0,
   playing: false,
   index: 0,
+  setId: '',
+  setLength: DEFAULT_SET_LENGTHS.directionSetLength,
+  quotePrecision: 5,
   history: [],
   pending: null,
   position: null,
@@ -120,11 +172,18 @@ export const useSession = create<Session>((set, get) => ({
     })());
   },
   async load(reset = false) {
+    const current = get();
+    if (!reset && (current.phase === 'set-summary' || (current.phase === 'result' && current.index >= current.setLength))) {
+      current.showSetSummary();
+      return;
+    }
     active?.abort();
+    replay = undefined;
+    pendingAction = undefined;
+    lastValidEntry = undefined;
     const controller = new AbortController();
     active = controller;
     if (reset) seen = [];
-    const current = get();
     set({
       phase: 'loading',
       question: null,
@@ -135,7 +194,9 @@ export const useSession = create<Session>((set, get) => ({
       error: '',
       notice: '',
       position: null,
-      ...(reset ? { index: 0, history: [] } : {}),
+      ...(reset || !current.setId ? {
+        index: 0, history: [], setId: crypto.randomUUID(), setLength: setLength(useProfile.getState().settings, current.mode),
+      } : {}),
     });
     const existing = nextItem;
     nextItem = undefined;
@@ -166,21 +227,26 @@ export const useSession = create<Session>((set, get) => ({
       if (question.future.length !== request.horizon) throw new Error('no_eligible_window');
       seen.push(question.id);
       if (seen.length > 180) seen = seen.slice(-150);
+      const instrument = get().instruments.find(item => item.symbol === question.symbol);
+      const quotePrecision = orderQuotePrecision(question, instrument?.precision);
       const position = {
-        ...initPosition(question, 'LONG'),
+        ...initPosition(question, 'LONG', 'limit', quotePrecision),
         mixedHit: useProfile.getState().settings.ambiguity,
       };
+      lastValidEntry = position.entry;
       set({
         question,
         position,
+        quotePrecision,
         phase: 'decision',
         cutoff: question.at,
         started: performance.now(),
-        index: reset ? 1 : current.index + 1,
+        index: reset ? 1 : current.history.length + 1,
         width: 24,
       });
       useProfile.getState().rememberSymbol(question.symbol);
-      if (get().index < useProfile.getState().settings.questionCount) prefetch(request);
+      if (get().index === 1) trackSetEvent(get().setId, current.mode, 'started');
+      if (get().index < get().setLength) prefetch(request);
     } catch (err) {
       existing?.abort.abort();
       if (!controller.signal.aborted) set({ phase: 'error', error: errorCode(err) });
@@ -193,21 +259,34 @@ export const useSession = create<Session>((set, get) => ({
     }
   },
   setSide(side) {
-    const { question, mode, phase, position } = get();
+    const { question, mode, phase, position, quotePrecision } = get();
     if (!question || !position || mode !== 'position' || phase !== 'decision' || position.side === side) return;
-    const { entry, tp, sl } = initPosition(question, side, position.orderKind);
-    set({ position: { ...position, side, entry, tp, sl }, notice: '' });
-  },
-  setOrderKind(orderKind) {
-    const { question, mode, phase, position } = get();
-    if (!question || !position || mode !== 'position' || phase !== 'decision' || position.orderKind === orderKind) return;
-    const { entry, tp, sl } = initPosition(question, position.side, orderKind);
-    set({ position: { ...position, orderKind, entry, tp, sl }, notice: '' });
+    const { tp, sl } = position;
+    const entry = Number.isFinite(position.entry) ? position.entry : lastValidEntry;
+    if (entry === undefined) return;
+    const orderKind = inferOrderKind(side, entry, question.anchor.c);
+    set({
+      position: { ...position, side, orderKind, tp: quoted(entry + (entry - tp), quotePrecision),
+        sl: quoted(entry + (entry - sl), quotePrecision) },
+      notice: '',
+    });
   },
   setPosition(edit) {
-    const { mode, phase, position, access } = get();
-    if (mode !== 'position' || phase !== 'decision' || !position) return;
+    const { mode, phase, position, access, question, quotePrecision } = get();
+    if (mode !== 'position' || phase !== 'decision' || !position || !question) return;
     const draft = { ...position, ...edit };
+    const quote = (price: number) => quoted(price, quotePrecision);
+    if (edit.entry !== undefined && Number.isFinite(edit.entry)) {
+      const reference = question.anchor.c;
+      draft.entry = quote(edit.entry) === quote(reference) ? reference : quote(edit.entry);
+      const delta = draft.entry - (lastValidEntry ?? draft.entry);
+      if (edit.tp === undefined) draft.tp = quote(position.tp + delta);
+      if (edit.sl === undefined) draft.sl = quote(position.sl + delta);
+      lastValidEntry = draft.entry;
+    }
+    if (edit.tp !== undefined) draft.tp = quote(edit.tp);
+    if (edit.sl !== undefined) draft.sl = quote(edit.sl);
+    if (Number.isFinite(draft.entry)) draft.orderKind = inferOrderKind(draft.side, draft.entry, question.anchor.c);
     if (access.subscription === 'free') draft.maxBars = access.position.freeBars;
     set({ position: draft, notice: '' });
   },
@@ -255,13 +334,10 @@ export const useSession = create<Session>((set, get) => ({
         }
         evaluating = { ...question, future: extended.future };
       }
-      const last = evaluating.future[position.maxBars - 1];
-      const result = await evaluatePositionPages(
-        evaluating,
-        position,
-        minutePages(provider, evaluating, last.end, signal),
-      );
+      const order = new PositionReplay(provider, evaluating, position, signal);
+      const result = await order.evaluate();
       if (!currentOrder()) return;
+      replay = order;
       set({
         question: evaluating,
         phase: 'replay',
@@ -273,18 +349,49 @@ export const useSession = create<Session>((set, get) => ({
       if (currentOrder()) set({ phase: 'decision', notice: errorCode(err) });
     }
   },
+  beginExitEdit() {
+    if (get().phase !== 'replay' || !replay) return;
+    pendingAction = undefined;
+    set({ playing: false });
+  },
+  amendExits(edit) {
+    const state = get();
+    const order = replay;
+    const { position, cutoff, quotePrecision } = state;
+    if (state.phase !== 'replay' || !order || !position) return false;
+    state.beginExitEdit();
+    const tp = quoted(edit.tp ?? position.tp, quotePrecision);
+    const sl = quoted(edit.sl ?? position.sl, quotePrecision);
+    const basis = revealedPositionFill(state) ? order.closeAt(cutoff) : position.entry;
+    const invalid = validatePositionExits(position.side, tp, sl, basis ?? NaN);
+    if (invalid) {
+      set({ notice: invalid });
+      return false;
+    }
+    if (tp !== position.tp || sl !== position.sl) order.amend(cutoff, tp, sl);
+    set({ position: { ...position, tp, sl }, notice: '' });
+    return true;
+  },
+  async closePosition() {
+    const state = get();
+    if (state.phase !== 'replay' || !revealedPositionFill(state)) return;
+    set({ playing: false });
+    await regradeAndMove(state, true, true);
+  },
+  showSetSummary() {
+    const state = get();
+    if (state.phase === 'result' && state.history.length === state.setLength) set({ phase: 'set-summary' });
+  },
   setPlaying(playing) {
-    if (get().phase === 'replay') set({ playing });
+    if (get().phase !== 'replay') return;
+    if (!playing) pendingAction = undefined;
+    set({ playing });
   },
   advance(instant = false) {
-    const { phase, question, pending, cutoff, history } = get();
-    if (phase !== 'replay' || !question || !pending) return;
-    const end = pending.result.end;
-    const tick = instant ? end : Math.min(question.future.find((b) => b.end > cutoff)?.end ?? end, end);
-    if (tick >= end) {
-      set({ phase: 'result', cutoff: end, playing: false, history: [...history, pending] });
-      useProfile.getState().recordResult(pending, question.source);
-    } else set({ cutoff: tick });
+    const state = get();
+    if (state.phase !== 'replay' || !state.question || !state.pending || pendingAction) return;
+    if (replay?.dirty) void regradeAndMove(state, instant);
+    else moveClock(state, state.pending, instant);
   },
   clearNotice() {
     set({ notice: '' });
@@ -293,7 +400,7 @@ export const useSession = create<Session>((set, get) => ({
 
 export function revealedPositionFill(session: Session): { at: number; price: number } | null {
   const { pending, phase, cutoff } = session;
-  if ((phase !== 'replay' && phase !== 'result') || pending?.mode !== 'position') return null;
+  if ((phase !== 'replay' && phase !== 'result' && phase !== 'set-summary') || pending?.mode !== 'position') return null;
   const { fillAt, fillPrice } = pending.result;
   return fillAt !== null && fillPrice !== null && fillAt <= cutoff ? { at: fillAt, price: fillPrice } : null;
 }

@@ -14,7 +14,9 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { positionMetrics, validatePosition, type PositionReason, type PositionSettings, type TrainingRecord } from '../engines';
+import { useState } from 'react';
+import { positionMetrics, summarizeDirection, summarizePositions, validatePosition,
+  type PositionReason, type PositionSettings, type TrainingRecord } from '../engines';
 import { validatePositionBars } from '../app/subscription';
 import { copy, type Labels } from '../i18n/workspace';
 import { useProfile } from '../stores/profile';
@@ -22,6 +24,9 @@ import { elapsedPositionBars, revealedPositionFill, useSession, type Mode, type 
 import type { Instrument } from '../data/schema';
 
 import { price, priceDifference } from './prices';
+function orderName(kind: PositionSettings['orderKind'], t: Labels) {
+  return kind === 'limit' ? t.orderLimit : kind === 'stop' ? t.orderStop : t.orderMarket;
+}
 export function outcome(record: TrainingRecord, t: Labels) {
   const labels = {
     correct: t.correct,
@@ -31,10 +36,71 @@ export function outcome(record: TrainingRecord, t: Labels) {
     tp: t.good,
     sl: t.stopped,
     timeout: t.timeout,
+    manual: t.manualExit,
     expired: t.expired,
     ambiguous: t.ambiguous,
   };
   return labels[record.result.outcome];
+}
+function priceInput(value: number, precision: number) {
+  if (!Number.isFinite(value)) return '';
+  const text = value.toFixed(precision);
+  return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+}
+
+function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, invalidText }: {
+  label: string;
+  id: string;
+  value: number;
+  precision: number;
+  onDraft?: (value: number) => void;
+  onApply?: (value: number) => boolean;
+  onBegin?: () => void;
+  invalidText?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const parse = (text: string) => {
+    const input = text.normalize('NFKC').trim().replace('−', '-');
+    if (!/^-?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(input)) return NaN;
+    return Number(input.replaceAll(',', ''));
+  };
+  return (
+    <label className={`number-field price-field${id === 'entry' ? ' price-field--entry' : ''}`}>
+      <span>{label}</span>
+      <input data-testid={'input-' + id} type="text" inputMode="decimal" value={draft ?? priceInput(value, precision)}
+        aria-invalid={invalid || undefined}
+        onPointerDown={onBegin} onFocus={onBegin}
+        onChange={event => {
+          const text = event.currentTarget.value;
+          setDraft(text);
+          setInvalid(false);
+          onDraft?.(parse(text));
+        }}
+        onBlur={() => {
+          if (draft !== null && onApply) {
+            const next = parse(draft);
+            if (!Number.isFinite(next) || !onApply(next)) {
+              setDraft(null);
+              setInvalid(true);
+              return;
+            }
+          }
+          setDraft(null);
+          setInvalid(false);
+        }}
+        onKeyDown={event => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === 'Escape' && onApply) {
+            setDraft(null);
+            setInvalid(false);
+          }
+        }} />
+      {invalid && <small className="error-line" role="alert">{invalidText}</small>}
+    </label>
+  );
 }
 function Numeric({
   label,
@@ -72,13 +138,14 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
   const session = useSession(),
     p = session.position;
   if (!p) return null;
+  const reference = session.question?.anchor.c;
   const edit = (delta: Partial<PositionSettings>) => session.setPosition(delta);
   const free = session.access.subscription === 'free';
   const maxBars = session.access.position.paidMaxBars;
   let m = null;
   try {
     validatePositionBars(session.access, p.maxBars);
-    if (!validatePosition(p, session.question?.anchor.c)) m = positionMetrics(p, instrument?.pip);
+    if (!validatePosition(p, reference)) m = positionMetrics(p, instrument?.pip);
   } catch {
     // An incomplete draft or an overflowing risk calculation has no usable preview.
   }
@@ -91,20 +158,6 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
         <small>{t.pendingPrompt}</small>
       </div>
       <div className="order-choices">
-        <div className="side-switch" role="group" aria-label={t.orderKind}>
-          {(['limit', 'stop'] as const).map((kind) => (
-            <button
-              type="button"
-              key={kind}
-              data-testid={'order-' + kind}
-              aria-pressed={p.orderKind === kind}
-              className={p.orderKind === kind ? 'order-selected' : ''}
-              onClick={() => session.setOrderKind(kind)}
-            >
-              {kind === 'limit' ? t.orderLimit : t.orderStop}
-            </button>
-          ))}
-        </div>
         <div className="side-switch" role="group" aria-label={t.direction}>
           {(['LONG', 'SHORT'] as const).map((side) => (
             <button
@@ -120,11 +173,17 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
           ))}
         </div>
       </div>
-      <Numeric label={t.plannedEntry} id="entry" value={p.entry} onChange={(entry) => edit({ entry })} />
-      <small>{(p.side === 'LONG') === (p.orderKind === 'stop') ? t.triggerAbove : t.triggerBelow}</small>
+      <PriceField label={t.plannedEntry} id="entry" value={p.entry} precision={session.quotePrecision}
+        onDraft={entry => edit({ entry })} />
+      <div className="order-kind-note">
+        <small data-testid="automatic-order-kind">{t.orderKind} · {
+          Number.isFinite(p.entry) ? orderName(p.orderKind, t) : '—'}</small>
+        {reference !== undefined && <button type="button" data-testid="use-decision-price"
+          onClick={() => edit({ entry: reference })}>{t.useDecisionPrice}</button>}
+      </div>
       <div className="field-pair">
-        <Numeric label={t.tpLabel} id="tp" value={p.tp} onChange={(tp) => edit({ tp })} />
-        <Numeric label={t.slLabel} id="sl" value={p.sl} onChange={(sl) => edit({ sl })} />
+        <PriceField label={t.tpLabel} id="tp" value={p.tp} precision={session.quotePrecision} onDraft={tp => edit({ tp })} />
+        <PriceField label={t.slLabel} id="sl" value={p.sl} precision={session.quotePrecision} onDraft={sl => edit({ sl })} />
       </div>
       <div className="evaluation-window">
         {free ? (
@@ -146,11 +205,11 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
       {m && (
         <div className="position-values">
           <div>
-            <span>TP</span> +{price(m.gain, instrument?.precision)} ({num(m.gainPct)}%){' '}
+            <span>TP</span> +{price(m.gain, session.quotePrecision)} ({num(m.gainPct)}%){' '}
             {m.gainPips != null && ' / ' + num(m.gainPips) + ' pips'}
           </div>
           <div>
-            <span>SL</span> −{price(m.loss, instrument?.precision)} ({num(m.lossPct)}%){' '}
+            <span>SL</span> −{price(m.loss, session.quotePrecision)} ({num(m.lossPct)}%){' '}
             {m.lossPips != null && ' / ' + num(m.lossPips) + ' pips'}
           </div>
           <div>
@@ -219,9 +278,8 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
 const utc = (timestamp: number) => new Date(timestamp * 1000).toISOString();
 const utcText = (timestamp: number) => utc(timestamp).slice(0, 16).replace('T', ' ') + ' UTC';
 
-function PositionPlayback({ session, instrument, t }: {
+function PositionPlayback({ session, t }: {
   session: ReturnType<typeof useSession.getState>;
-  instrument?: Instrument;
   t: Labels;
 }) {
   const p = session.position;
@@ -229,6 +287,7 @@ function PositionPlayback({ session, instrument, t }: {
   const fill = revealedPositionFill(session);
   const elapsed = elapsedPositionBars(session);
   const status = fill ? t.filledOrder : t.waitingFill;
+  const editable = session.phase === 'replay';
   return (
     <div className="order-playback" data-testid="locked-position">
       <div className="order-status">
@@ -243,21 +302,30 @@ function PositionPlayback({ session, instrument, t }: {
       </div>
       <progress aria-label={t.elapsedBars} max={p.maxBars} value={elapsed} />
       <div className="order-planned">
-        <span>{p.side} · {p.orderKind === 'limit' ? t.orderLimit : t.orderStop}</span>
-        <strong>{price(p.entry, instrument?.precision)}</strong>
-        <span>{t.tpLabel}</span>
-        <strong>{price(p.tp, instrument?.precision)}</strong>
-        <span>{t.slLabel}</span>
-        <strong>{price(p.sl, instrument?.precision)}</strong>
+        <span>{p.side} · {orderName(p.orderKind, t)}</span>
+        <strong>{price(p.entry, session.quotePrecision)}</strong>
         <span>{p.riskPercent == null ? t.risk : t.riskRate}</span>
         <strong>{price(p.riskPercent ?? p.risk, 2)}{p.riskPercent == null ? '' : '%'}</strong>
         {fill && (
           <>
             <span>{t.actualFill}</span>
-            <strong data-testid="revealed-fill-price">{price(fill.price, instrument?.precision)}</strong>
+            <strong data-testid="revealed-fill-price">{price(fill.price, session.quotePrecision)}</strong>
           </>
         )}
       </div>
+      {editable && (
+        <>
+          <div className="field-pair">
+            <PriceField label={t.tpLabel} id="replay-tp" value={p.tp} precision={session.quotePrecision}
+              onBegin={session.beginExitEdit} onApply={tp => session.amendExits({ tp })} invalidText={t.invalidExitEdit} />
+            <PriceField label={t.slLabel} id="replay-sl" value={p.sl} precision={session.quotePrecision}
+              onBegin={session.beginExitEdit} onApply={sl => session.amendExits({ sl })} invalidText={t.invalidExitEdit} />
+          </div>
+          <small>{fill ? t.filledExitEdit : t.pendingExitEdit}</small>
+          {fill && <button type="button" className="action-primary" data-testid="close-position"
+            onClick={() => session.closePosition()}>{t.closePosition}</button>}
+        </>
+      )}
     </div>
   );
 }
@@ -265,10 +333,12 @@ export function TradePanel({
   instrument,
   requestMode,
   openSettings,
+  requestNextSet,
 }: {
   instrument?: Instrument;
   requestMode: (m: Mode) => void;
   openSettings: () => void;
+  requestNextSet: () => void;
 }) {
   const s = useSession(),
     settings = useProfile((v) => v.settings),
@@ -287,8 +357,33 @@ export function TradePanel({
           : s.phase === 'grading'
             ? t.grading
             : t.working;
+  const displayPrecision = s.mode === 'position' ? s.quotePrecision : instrument?.precision;
   const c = q?.anchor.c,
     result = done ? s.pending : null;
+  const setLength = s.setLength;
+  const setDone = s.index >= setLength;
+  if (s.phase === 'set-summary') {
+    const records = s.history.filter(record => record.mode === s.mode).slice(-setLength);
+    const direction = summarizeDirection(records);
+    const positions = summarizePositions(records);
+    return (
+      <aside className="control-panel" aria-label={t.setSummary}>
+        <section className="outcome-card set-summary" data-testid="set-summary">
+          <h2>{t.setSummary}</h2>
+          <p>{s.mode === 'direction' ? t.directionSetCompleted : t.positionSetCompleted} · {setLength}</p>
+          <div className="result-facts">
+            {s.mode === 'direction'
+              ? <><span>{t.accuracy}</span><strong>{direction.accuracy == null ? '—' : `${Math.round(100 * direction.accuracy)}%`}</strong></>
+              : <><span>{t.netR}</span><strong>{price(positions.cumulativeR, 2)}</strong>
+                <span>{t.expired}</span><strong>{positions.expired}</strong></>}
+          </div>
+          <button className="action-primary" data-testid="next-set" onClick={requestNextSet}>
+            {t.nextSet}<ArrowRight size={16} />
+          </button>
+        </section>
+      </aside>
+    );
+  }
   const positionNotes: Partial<Record<PositionReason, string>> = {
     mixed: t.fillMixed, gap: t.fillGap, missing: t.fillMissing, 'entry-gap': t.entryGap, 'entry-mixed': t.entryMixed,
   };
@@ -326,7 +421,7 @@ export function TradePanel({
         <div className="question-label">
           <span>
             {t.exercise} <b>{String(s.index || 1).padStart(2, '0')}</b>{' '}
-            <i>/ {String(settings.questionCount).padStart(2, '0')}</i>
+            <i>/ {String(setLength).padStart(2, '0')}</i>
           </span>
           <span className={'phase-label phase-' + s.phase}>
             <i />
@@ -334,11 +429,11 @@ export function TradePanel({
           </span>
         </div>
         <div className="progress-track">
-          <span style={{ width: Math.min(100, (100 * (s.index || 1)) / settings.questionCount) + '%' }} />
+          <span style={{ width: Math.min(100, (100 * (s.index || 1)) / setLength) + '%' }} />
         </div>
         <div className="question-facts">
           <span>{t.current}</span>
-          <strong data-testid="decision-price">{price(c, instrument?.precision)}</strong>
+          <strong data-testid="decision-price">{price(c, displayPrecision)}</strong>
           {s.mode === 'position' && done && (
             <>
               <span>{t.holding}</span>
@@ -398,7 +493,7 @@ export function TradePanel({
             <Activity size={16} />
             {t.grading}
           </div>
-          {s.mode === 'position' && <PositionPlayback session={s} instrument={instrument} t={t} />}
+          {s.mode === 'position' && <PositionPlayback session={s} t={t} />}
         </>
       )}
       {replay && (
@@ -407,7 +502,7 @@ export function TradePanel({
             <Play size={16} />
             {t.replay} <span>{s.chosen}</span>
           </h3>
-          {s.mode === 'position' && <PositionPlayback session={s} instrument={instrument} t={t} />}
+          {s.mode === 'position' && <PositionPlayback session={s} t={t} />}
           <div className="replay-controls">
             <button
               data-testid="replay-toggle"
@@ -464,13 +559,13 @@ export function TradePanel({
             {result.mode === 'position' && (
               <>
                 <span>{t.orderKind}</span>
-                <strong>{result.result.orderKind === 'limit' ? t.orderLimit : t.orderStop}</strong>
+                <strong>{orderName(result.result.orderKind, t)}</strong>
                 <span>{t.plannedEntry}</span>
-                <strong data-testid="result-planned-entry">{price(result.result.entry, instrument?.precision)}</strong>
+                <strong data-testid="result-planned-entry">{price(result.result.entry, displayPrecision)}</strong>
                 {result.result.entryStatus === 'filled' && result.result.fillAt !== null && (
                   <>
                     <span>{t.actualFill}</span>
-                    <strong data-testid="result-fill-price">{price(result.result.fillPrice, instrument?.precision)}</strong>
+                    <strong data-testid="result-fill-price">{price(result.result.fillPrice, displayPrecision)}</strong>
                     <span>{t.fillTime}</span>
                     <time data-testid="result-fill-time" dateTime={utc(result.result.fillAt)}>{utcText(result.result.fillAt)}</time>
                   </>
@@ -478,7 +573,7 @@ export function TradePanel({
                 {result.result.entryStatus === 'uncertain' && <strong className="result-uncertain">{t.uncertainFill}</strong>}
                 <span>{t.finishedAt}</span>
                 <time data-testid="result-end-time" dateTime={utc(result.result.end)}>{utcText(result.result.end)}</time>
-                {result.result.exit !== null && <><span>{t.endPrice}</span><strong>{price(result.result.exit, instrument?.precision)}</strong></>}
+                {result.result.exit !== null && <><span>{t.endPrice}</span><strong>{price(result.result.exit, displayPrecision)}</strong></>}
                 {result.result.r !== null && <><span>R</span><strong>{price(result.result.r, 2)}</strong></>}
                 {result.result.pnl !== null && <><span>{t.potential}</span><strong>{price(result.result.pnl, 2)}</strong></>}
               </>
@@ -488,9 +583,9 @@ export function TradePanel({
           <button
             className="action-primary"
             data-testid="next-question"
-            onClick={() => void s.load(s.index >= settings.questionCount)}
+            onClick={() => setDone ? s.showSetSummary() : void s.load()}
           >
-            {s.index >= settings.questionCount ? t.restart : t.next}
+            {setDone ? t.setSummary : t.next}
             <ArrowRight size={16} />
           </button>
         </section>

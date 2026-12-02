@@ -40,6 +40,10 @@ describe('chart model', () => {
     const locked = { ...base, locked: true };
     expect(positionWithValue(locked, 'entry', 5.2)).toBe(locked);
     expect(positionWithValue(locked, 'tp', 10)).toBe(locked);
+    const replay = { ...base, exitsOnly: true };
+    expect(positionWithValue(replay, 'entry', 10)).toBe(replay);
+    expect(positionWithValue(replay, 'width', 100)).toBe(replay);
+    expect(positionWithValue(replay, 'tp', 10)).toEqual({ ...replay, tp: 10 });
     expect(positionWithValue(base, 'tp', Infinity)).toBe(base);
   });
 });

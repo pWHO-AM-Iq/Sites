@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { LocalProvider, StaticProvider } from '../src/data/providers'
 import { aggregatePrefix, bucket } from '../src/data/providers/time'
 import { FRAMES } from '../src/data/schema'
+import { initPosition, orderQuotePrecision, validatePosition } from '../src/engines/position'
 
 const enabled = process.env.TRADE_REAL_DATA === '1'
 const api = process.env.TRADE_TEST_API ?? 'http://127.0.0.1:8765/api'
@@ -33,6 +34,24 @@ describe.skipIf(!enabled)('real data and static objects (local services)', () =>
     expect(symbols).toHaveLength(66)
     expect(new Set(symbols.map(s => s.symbol)).size).toBe(66)
     expect(symbols.every(s => FRAMES.every(f => (s.frames[f]?.rows ?? 0) > 0))).toBe(true)
+  }, 30000)
+
+  it('quotes initial orders near visible FX, metal, index and oil prices at observed precision', async () => {
+    const master = await local.instruments()
+    for (const symbol of ['EURUSD', 'USDJPY', 'GBPJPY', 'XAUUSD', 'JPXJPY', 'NSXUSD', 'SPXUSD', 'WTIUSD']) {
+      const q = await local.random({ symbol, base: 'M5', history: 25, warmup: 0, horizon: 100, purpose: 'position' })
+      const places = orderQuotePrecision(q, master.find(i => i.symbol === symbol)?.precision)
+      const unit = 10 ** -places
+      const visible = [...q.past.filter(b => b.end <= q.at && b.t !== q.anchor.t && !b.partial), q.anchor].slice(-20)
+      const ranges = visible.map(b => b.h - b.l).sort((a, b) => a - b)
+      const median = (ranges[Math.floor((ranges.length - 1) / 2)] + ranges[Math.floor(ranges.length / 2)]) / 2
+      for (const side of ['LONG', 'SHORT'] as const) {
+        const plan = initPosition(q, side, 'limit', places)
+        expect(validatePosition(plan, q.anchor.c), symbol).toBeNull()
+        expect(Math.abs(plan.entry - q.anchor.c), symbol).toBeLessThanOrEqual(median / 2 + unit * 1.001)
+        for (const value of [plan.entry, plan.tp, plan.sl]) expect(Number(value.toFixed(places)), symbol).toBe(value)
+      }
+    }
   }, 30000)
 
   it.each(['USDJPY', 'XAUUSD', 'JPXJPY', 'EURUSD'])('reads real %s history, warm-up, future and intra-frame minutes', async symbol => {

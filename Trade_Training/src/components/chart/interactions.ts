@@ -100,7 +100,7 @@ export class ChartInteractions {
     if (this.gesture || event.button !== 0 || !event.isPrimary) return;
     const point = this.point(event);
     if (point.x < 0 || point.x >= point.width || point.y < 0 || point.y >= point.height) return;
-    const { tool = 'cursor', position, onPositionChange } = this.props();
+    const { tool = 'cursor', position, onPositionChange, onPositionDragStart } = this.props();
     const hit = this.overlay.hit(point, point.width, point.height, event.pointerType === 'touch' ? 14 : 7);
     const anchor = this.anchor(point.x, point.y);
     if (tool === 'delete') {
@@ -116,6 +116,7 @@ export class ChartInteractions {
         const level = hit.handle === 'entry-edge' ? 'entry' : hit.handle;
         const priceY = this.candles.priceToCoordinate(position[level]);
         if (priceY === null) return;
+        onPositionDragStart?.();
         const priceScale = this.candles.priceScale();
         this.gesture = {
           type: 'position',

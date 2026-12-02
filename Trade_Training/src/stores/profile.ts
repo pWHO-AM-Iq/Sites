@@ -3,9 +3,10 @@ import { FRAMES, type Frame } from '../data/schema';
 import { defaultIndicator, validateIndicator, type IndicatorSettings } from '../engines/indicators';
 import { importRecords, mergeRecords, parseRecord, type TrainingRecord } from '../engines/statistics';
 import { profileSource, readProfile, updateProfile } from './profile-db';
+import { DEFAULT_SET_LENGTHS, migrateSetLengths, SET_LENGTH_LIMITS, type SetLengths } from '../app/setPolicy';
 export { profileSource } from './profile-db';
 
-export interface Settings {
+export interface Settings extends SetLengths {
   language: 'ja' | 'en';
   theme: 'dark' | 'light';
   symbol: string;
@@ -14,7 +15,6 @@ export interface Settings {
   history: number;
   warmup: number;
   prediction: number;
-  questionCount: number;
   hideTime: boolean;
   speed: number;
   sampleStart: string;
@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS: Settings = {
   history: 200,
   warmup: 100,
   prediction: 10,
-  questionCount: 10,
+  ...DEFAULT_SET_LENGTHS,
   hideTime: true,
   speed: 1,
   sampleStart: '',
@@ -43,7 +43,8 @@ export const DEFAULT_SETTINGS: Settings = {
 export const SETTINGS_LIMITS = {
   history: { min: 1, max: 5000 },
   warmup: { min: 0, max: 5000 },
-  questionCount: { min: 1, max: 1000 },
+  directionSetLength: SET_LENGTH_LIMITS,
+  positionSetLength: SET_LENGTH_LIMITS,
 } as const;
 export const PREDICTIONS = [1, 3, 5, 10, 20, 50];
 export const REPLAY_SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
@@ -155,7 +156,11 @@ type Storage = {
 
 function decode(value: unknown): ProfileData {
   if (!object(value) || value.version !== 1) return defaults;
-  const settings = object(value.settings) ? { ...DEFAULT_SETTINGS, ...value.settings } : DEFAULT_SETTINGS;
+  let settings: unknown = DEFAULT_SETTINGS;
+  if (object(value.settings)) {
+    const { questionCount, ...saved } = value.settings;
+    settings = { ...DEFAULT_SETTINGS, ...saved, ...migrateSetLengths({ ...saved, questionCount }) };
+  }
   return {
     settings: validSettings(settings) ? settings : DEFAULT_SETTINGS,
     indicators: Array.isArray(value.indicators)
