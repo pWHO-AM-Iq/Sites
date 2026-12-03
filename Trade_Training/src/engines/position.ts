@@ -39,16 +39,11 @@ export type PositionOutcome = 'tp' | 'sl' | 'timeout' | 'ambiguous' | 'expired' 
 export type PositionReason =
   | 'target' | 'stop' | 'mixed' | 'gap' | 'missing' | 'timeout' | 'expired' | 'entry-gap' | 'entry-mixed' | 'manual';
 
+/** Stored by older simulations and still supported by the history format. */
 export interface PositionAmendment {
   readonly at: number;
   readonly tp: number;
   readonly sl: number;
-}
-
-export interface PositionReplayOptions {
-  readonly amendments?: readonly PositionAmendment[];
-  readonly manualExitAt?: number;
-  readonly onObservedMinute?: (bar: Readonly<Bar>, filledHere: boolean) => void;
 }
 
 export interface PositionResult {
@@ -231,26 +226,14 @@ export function positionMetrics(settings: PositionSettings, pip?: number | null)
   return metrics;
 }
 
-function prepareEvaluation(question: Question, settings: PositionSettings, options: PositionReplayOptions = {}) {
+function prepareEvaluation(question: Question, settings: PositionSettings) {
   const referencePrice = question.anchor.c;
   const error = validatePosition(settings, referencePrice);
   if (error) throw new RangeError(error);
   const metrics = positionMetrics(settings);
   const { at } = question;
-  const { side, orderKind, entry, maxBars, spread, cost, mixedHit } = settings;
-  const { tp: initialTp, sl: initialSl } = settings;
-  let tp = initialTp;
-  let sl = initialSl;
+  const { side, orderKind, entry, tp, sl, maxBars, spread, cost, mixedHit } = settings;
   const horizon = baseHorizonEnd(question, maxBars);
-  const { manualExitAt } = options;
-  const amendments = (options.amendments ?? []).map((entry) => ({ ...entry }));
-  const effectiveTime = (value: number) =>
-    Number.isSafeInteger(value) && value >= at && value <= horizon && (value - at) % 60 === 0;
-  if (amendments.some((entry, index) => !effectiveTime(entry.at) || (index > 0 && entry.at < amendments[index - 1].at))) {
-    throw new RangeError('position-amendment-time');
-  }
-  if (manualExitAt !== undefined && (manualExitAt === at || !effectiveTime(manualExitAt))) throw new RangeError('position-manual-time');
-  let applied = 0;
   const direction = side === 'LONG' ? 1 : -1;
   const risesToEntry = (side === 'LONG') === (orderKind === 'stop');
   let fillPrice: number | null = null;
@@ -269,13 +252,13 @@ function prepareEvaluation(question: Question, settings: PositionSettings, optio
       orderKind,
       entry,
       referencePrice,
-      tp: initialTp,
-      sl: initialSl,
-      initialTp,
-      initialSl,
+      tp,
+      sl,
+      initialTp: tp,
+      initialSl: sl,
       finalTp: tp,
       finalSl: sl,
-      amendments: amendments.slice(0, applied),
+      amendments: [],
       entryStatus,
       fillPrice,
       fillAt,
@@ -295,22 +278,11 @@ function prepareEvaluation(question: Question, settings: PositionSettings, optio
   const target = (value: number) => direction * (value - tp) >= 0;
   const stop = (value: number) => direction * (value - sl) <= 0;
   let expected = at;
-  const applyAmendments = (close: number) => {
-    while (amendments[applied]?.at === expected) {
-      const amendment = amendments[applied];
-      const invalid = validatePositionExits(side, amendment.tp, amendment.sl, fillPrice === null ? entry : close);
-      if (invalid) throw new RangeError(invalid);
-      tp = amendment.tp;
-      sl = amendment.sl;
-      applied += 1;
-    }
-  };
-  applyAmendments(referencePrice);
   const setFill = (price: number) => {
     fillPrice = price;
     fillAt = expected;
     if (target(price) || stop(price)) return false;
-    const risk = Math.abs(price - initialSl) * metrics.units;
+    const risk = Math.abs(price - sl) * metrics.units;
     if (!Number.isFinite(risk)) return false;
     actualRisk = risk || metrics.riskAmount;
     return true;
@@ -320,11 +292,6 @@ function prepareEvaluation(question: Question, settings: PositionSettings, optio
       return fillPrice === null
         ? result('expired', 'expired', expected, null)
         : result('timeout', 'timeout', expected, bar.c);
-    }
-    applyAmendments(bar.c);
-    if (manualExitAt === expected) {
-      if (fillPrice === null) throw new RangeError('position-manual-unfilled');
-      return result('manual', 'manual', expected, bar.c);
     }
     return null;
   };
@@ -374,9 +341,7 @@ function prepareEvaluation(question: Question, settings: PositionSettings, optio
       bar.h < Math.max(bar.o, bar.c);
     if (malformed || duplicate) return result('ambiguous', 'missing', expected, null);
     expected = bar.end;
-    const outcome = evaluateObserved(bar);
-    options.onObservedMinute?.(bar, fillAt === bar.end);
-    return outcome;
+    return evaluateObserved(bar);
   };
   return {
     horizon,
@@ -412,9 +377,8 @@ export function evaluatePosition(
   question: Question,
   settings: PositionSettings,
   minutes: readonly Bar[],
-  options?: PositionReplayOptions,
 ): PositionResult {
-  const evaluation = prepareEvaluation(question, settings, options);
+  const evaluation = prepareEvaluation(question, settings);
   return scanPage(evaluation, minutes, question.at, evaluation.horizon) ?? evaluation.finish();
 }
 
@@ -428,9 +392,8 @@ export async function evaluatePositionPages(
   question: Question,
   settings: PositionSettings,
   pages: AsyncIterable<MinutePage>,
-  options?: PositionReplayOptions,
 ): Promise<PositionResult> {
-  const evaluation = prepareEvaluation(question, settings, options);
+  const evaluation = prepareEvaluation(question, settings);
   let previousEnd = question.at;
   for await (const page of pages) {
     if (

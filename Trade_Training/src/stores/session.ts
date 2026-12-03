@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Frame, Instrument, Question, SampleRequest } from '../data/schema';
-import { getProvider } from '../data/providers';
+import { getProvider, minutePages } from '../data/providers';
 import { DEFAULT_SET_LENGTHS, setLength } from '../app/setPolicy';
 import { trackSetEvent } from '../app/setMetrics';
 import { loadTrainingAccess, localAccess, resolvePositionBars, validatePositionBars, type TrainingAccess } from '../app/subscription';
@@ -8,12 +8,12 @@ import {
   inferOrderKind,
   orderQuotePrecision,
   gradeDirection,
+  evaluatePositionPages,
   initPosition,
   makeDirectionRecord,
   makePositionRecord,
   indicatorWarmup,
   validatePosition,
-  validatePositionExits,
   type DirectionRecord,
   type PositionRecord,
   type PositionResult,
@@ -21,7 +21,6 @@ import {
   type TrainingRecord,
 } from '../engines';
 import { DEFAULT_SETTINGS, useProfile, type Settings } from './profile';
-import { PositionReplay } from './positionReplay';
 import { nextReplayCutoff, type Playback } from '../engines/playback';
 
 export type Mode = 'direction' | 'position';
@@ -57,9 +56,6 @@ interface Session {
   setWidth(width: number): void;
   answer(choice: Choice): void;
   confirmPosition(): Promise<void>;
-  beginExitEdit(): void;
-  amendExits(edit: {tp?: number; sl?: number}): boolean;
-  closePosition(): Promise<void>;
   showSetSummary(): void;
   setPlayback(mode: Playback): void;
   advance(): void;
@@ -71,8 +67,6 @@ let active: AbortController | undefined;
 let nextItem: { key: string; request: Promise<Question | null>; abort: AbortController } | undefined;
 let seen: string[] = [];
 let initialized: Promise<void> | undefined;
-let replay: PositionReplay | undefined;
-let pendingAction: symbol | undefined;
 let lastValidEntry: number | undefined;
 
 function quoted(value: number, decimals: number) {
@@ -81,45 +75,11 @@ function quoted(value: number, decimals: number) {
 
 function finishReplay(store: Session, pending: NonNullable<Session['pending']>) {
   useSession.setState({
-    phase: 'result', cutoff: pending.result.end, playback: 'paused', atReplayEnd: false,
+    phase: 'result', cutoff: pending.result.end, atReplayEnd: false,
     pending, history: [...store.history, pending], notice: '',
   });
   useProfile.getState().recordResult(pending, store.question!.source);
   if (store.index === store.setLength) trackSetEvent(store.setId, store.mode, 'completed');
-}
-
-function moveClock(store: Session, pending: NonNullable<Session['pending']>) {
-  const end = pending.result.end;
-  const fillAt = pending.mode === 'position' ? pending.result.fillAt : undefined;
-  const cutoff = nextReplayCutoff(store.question!, store.cutoff, end, store.playback === 'fast', fillAt);
-  if (cutoff >= end && store.playback === 'paused') {
-    finishReplay(store, pending);
-    return;
-  }
-  // Automatic playback paints the final candle before the result or history appears.
-  useSession.setState({ cutoff, atReplayEnd: cutoff >= end, pending, notice: '' });
-}
-
-async function regradeAndMove(store: Session, manual = false) {
-  const order = replay;
-  const record = store.pending;
-  if (!order || record?.mode !== 'position') return;
-  const action = Symbol();
-  pendingAction = action;
-  const current = () => pendingAction === action && replay === order && useSession.getState().phase === 'replay';
-  try {
-    const result = await order.evaluate(manual ? store.cutoff : undefined);
-    if (!current()) return;
-    order.dirty = false;
-    const latest = useSession.getState();
-    const updated = { ...record, result };
-    if (manual) finishReplay(latest, updated);
-    else moveClock(latest, updated);
-  } catch (error) {
-    if (current()) useSession.setState({ playback: 'paused', notice: errorCode(error) });
-  } finally {
-    if (pendingAction === action) pendingAction = undefined;
-  }
 }
 
 export function questionHorizon(mode: Mode, access: TrainingAccess, directionBars: number): number {
@@ -174,7 +134,7 @@ export const useSession = create<Session>((set, get) => ({
   mode: 'direction',
   phase: 'loading',
   cutoff: 0,
-  playback: 'paused',
+  playback: 'normal',
   atReplayEnd: false,
   index: 0,
   setId: '',
@@ -201,8 +161,6 @@ export const useSession = create<Session>((set, get) => ({
       return;
     }
     active?.abort();
-    replay = undefined;
-    pendingAction = undefined;
     lastValidEntry = undefined;
     const controller = new AbortController();
     active = controller;
@@ -210,7 +168,7 @@ export const useSession = create<Session>((set, get) => ({
     set({
       phase: 'loading',
       question: null,
-      playback: 'paused',
+      playback: 'normal',
       atReplayEnd: false,
       pending: null,
       cutoff: 0,
@@ -359,15 +317,14 @@ export const useSession = create<Session>((set, get) => ({
         }
         evaluating = { ...question, future: extended.future };
       }
-      const order = new PositionReplay(provider, evaluating, position, signal);
-      const result = await order.evaluate();
+      const end = evaluating.future[position.maxBars - 1].end;
+      const result = await evaluatePositionPages(evaluating, position, minutePages(provider, evaluating, end, signal));
       if (!currentOrder()) return;
-      replay = order;
       set({
         question: evaluating,
         phase: 'replay',
         chosen: position.side,
-        playback: 'paused',
+        playback: 'normal',
         atReplayEnd: false,
         pending: makePositionRecord(evaluating, result),
       });
@@ -375,50 +332,26 @@ export const useSession = create<Session>((set, get) => ({
       if (currentOrder()) set({ phase: 'decision', notice: errorCode(err) });
     }
   },
-  beginExitEdit() {
-    if (get().phase !== 'replay' || get().atReplayEnd || !replay) return;
-    pendingAction = undefined;
-    set({ playback: 'paused' });
-  },
-  amendExits(edit) {
-    const state = get();
-    const order = replay;
-    const { position, cutoff, quotePrecision } = state;
-    if (state.phase !== 'replay' || state.atReplayEnd || !order || !position) return false;
-    state.beginExitEdit();
-    const tp = quoted(edit.tp ?? position.tp, quotePrecision);
-    const sl = quoted(edit.sl ?? position.sl, quotePrecision);
-    const basis = revealedPositionFill(state) ? order.closeAt(cutoff) : position.entry;
-    const invalid = validatePositionExits(position.side, tp, sl, basis ?? NaN);
-    if (invalid) {
-      set({ notice: invalid });
-      return false;
-    }
-    if (tp !== position.tp || sl !== position.sl) order.amend(cutoff, tp, sl);
-    set({ position: { ...position, tp, sl }, notice: '' });
-    return true;
-  },
-  async closePosition() {
-    const state = get();
-    if (state.phase !== 'replay' || state.atReplayEnd || !revealedPositionFill(state)) return;
-    set({ playback: 'paused' });
-    await regradeAndMove(state, true);
-  },
   showSetSummary() {
     const state = get();
     if (state.phase === 'result' && state.history.length === state.setLength) set({ phase: 'set-summary' });
   },
   setPlayback(playback) {
     if (get().phase !== 'replay' || get().playback === playback) return;
-    pendingAction = undefined;
     set({ playback });
   },
   advance() {
     const state = get();
-    if (state.phase !== 'replay' || !state.question || !state.pending || pendingAction) return;
-    if (state.atReplayEnd) finishReplay(state, state.pending);
-    else if (replay?.dirty) void regradeAndMove(state);
-    else moveClock(state, state.pending);
+    const { question, pending } = state;
+    if (state.phase !== 'replay' || !question || !pending) return;
+    if (state.atReplayEnd) {
+      finishReplay(state, pending);
+      return;
+    }
+    const fillAt = pending.mode === 'position' ? pending.result.fillAt : undefined;
+    const cutoff = nextReplayCutoff(question, state.cutoff, pending.result.end, fillAt);
+    // Present the terminal candle for one dwell before committing the result to history.
+    set({ cutoff, atReplayEnd: cutoff >= pending.result.end });
   },
   clearNotice() {
     set({ notice: '' });

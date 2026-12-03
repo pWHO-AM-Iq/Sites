@@ -241,7 +241,8 @@ try {
       const finish = async () => {
         const control = page.getByTestId('replay-end');
         const grade = page.getByTestId('grade');
-        if (await control.isVisible()) {
+        const work = page.getByTestId('workbench');
+        if (await control.isVisible() && await work.getAttribute('data-playback') === 'normal') {
           try {
             await control.click({ timeout: 2000 });
           } catch (error) {

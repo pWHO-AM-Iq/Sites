@@ -162,9 +162,9 @@ function PositionStats({
     ['tp', data.tp],
     ['sl', data.sl],
     ['timeout', data.timeout],
-    ['manualExits', data.manual],
     ['uncertainExits', data.ambiguous],
   ];
+  if (data.manual > 0) metrics.push(['manualExits', data.manual]);
   return <MetricGrid metrics={metrics} text={text} number={number} />;
 }
 

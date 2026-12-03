@@ -4,7 +4,7 @@ import {
   calculateIndicator, calculateIndicators, commitDirection, defaultIndicator, evaluatePosition,
   evaluatePositionPages, exportRecords, gradeDirection, importRecords, indicatorWarmup, inferOrderKind, initPosition,
   makeDirectionRecord, makePositionRecord, mergeRecords, orderQuotePrecision, parseRecord, positionMetrics, rebuildPartial,
-  replayCutoffs, summarizeDirection, summarizePositions, validatePosition, validatePositionExits, visibleBars,
+  replayCutoffs, summarizeDirection, summarizePositions, validatePosition, visibleBars,
   type IndicatorKind, type MinutePage, type PositionSettings,
 } from "../../src/engines";
 
@@ -53,17 +53,12 @@ describe("Direction Training", () => {
 });
 
 describe("Position Training", () => {
-  it("reports only legally processed M1 observations and marks the actual fill once", () => {
-    const observed: [number, boolean][] = [];
+  it("uses the actual fill before a malformed minute and never scores that minute", () => {
     const first = minute(600, 101);
     const fill = minute(660, 101, 101, 101, 100);
     const malformed = { ...minute(720, 97), partial: true };
-    const result = evaluatePosition(positionQ, settings, [malformed, fill, first], {
-      onObservedMinute: (bar, filledHere) => observed.push([bar.end, filledHere]),
-    });
-    expect(observed).toEqual([[660, false], [720, true]]);
+    const result = evaluatePosition(positionQ, settings, [malformed, fill, first]);
     expect(result).toMatchObject({ outcome: "ambiguous", reason: "missing", end: 720, fillAt: 720 });
-    expect(result).not.toHaveProperty("onObservedMinute");
   });
 
   it("validates both sides and calculates distance, percent, pips and net simulated amounts", () => {
@@ -120,53 +115,53 @@ describe("Position Training", () => {
     });
   });
 
-  it("applies bracket edits only after the visible cutoff and retains original sizing and risk", () => {
+  it("uses the originally locked TP and SL through entry and timeout", () => {
     const minutes = [minute(600, 102, 100, 103.5, 100), minute(660, 103, 102)];
-    const adjustments = [{ at: 660, tp: 103, sl: 101 }];
-    expect(validatePositionExits("LONG", 103, 101, 102)).toBeNull();
-    expect(evaluatePosition(positionQ, settings, minutes, { amendments: adjustments })).toMatchObject({
-      outcome: "tp", end: 720, exit: 103, tp: 104, sl: 98, initialTp: 104, initialSl: 98,
-      finalTp: 103, finalSl: 101, amendments: adjustments, pnl: 150, actualRisk: 100, r: 1.5,
+    expect(evaluatePosition(positionQ, {...settings, maxBars: 2}, minutes)).toMatchObject({
+      outcome: "timeout", end: 720, exit: 103, tp: 104, sl: 98, initialTp: 104, initialSl: 98,
+      finalTp: 104, finalSl: 98, amendments: [], pnl: 150, actualRisk: 100, r: 1.5,
     });
-    expect(() => evaluatePosition(positionQ, settings, minutes, { amendments: [{ at: 660, tp: 102, sl: 101 }] })).toThrow("position-levels");
-    expect(() => evaluatePosition(positionQ, settings, minutes, { amendments: [{ at: 659, tp: 103, sl: 101 }] })).toThrow("position-amendment-time");
   });
 
-  it("allows pending bracket edits from decision and uses active brackets at the later fill", () => {
-    const edits = [{ at: 600, tp: 100.5, sl: 95 }, { at: 660, tp: 103, sl: 96 }];
+  it("retains stop protection while the order is waiting to fill", () => {
     const waiting = minute(600, 102, 101);
-    const gap = minute(660, 102, 98);
-    expect(evaluatePosition(positionQ, settings, [waiting, gap], { amendments: edits, manualExitAt: 720 })).toMatchObject({
-      amendments: edits, initialSl: 98, finalSl: 96, entryStatus: "filled", fillPrice: 98, actualRisk: 100,
-      outcome: "manual", pnl: 200, r: 2,
+    const stopBoundary = minute(660, 102, 98);
+    expect(evaluatePosition(positionQ, settings, [waiting, stopBoundary])).toMatchObject({
+      amendments: [], initialSl: 98, finalSl: 98, entryStatus: "filled", fillPrice: 98,
+      outcome: "ambiguous", reason: "entry-gap", end: 720, exit: null,
     });
-    expect(evaluatePosition(positionQ, settings, [waiting, minute(660, 102, 97)], { amendments: edits, manualExitAt: 720 }))
-      .toMatchObject({ fillPrice: 97, actualRisk: 50, outcome: "manual", pnl: 250, r: 5 });
-    expect(() => evaluatePosition(positionQ, settings, [waiting], { manualExitAt: 660 })).toThrow("position-manual-unfilled");
-    expect(() => evaluatePosition(positionQ, settings, [waiting], { amendments: [{ at: 600, tp: 99, sl: 95 }] }))
-      .toThrow("position-levels");
   });
 
-  it("closes manually at the last M1 visible close, preserving amendments and natural outcomes", async () => {
-    const filled = minute(600, 102, 100, 103, 100);
-    const options = {
-      amendments: [{ at: 660, tp: 103, sl: 101 }, { at: 660, tp: 103.5, sl: 101 }],
-      manualExitAt: 660,
+  it("shares the same 100 M5-bar deadline before and after entry and evaluates from M1", async () => {
+    const base = {
+      ...positionQ,
+      base: "M5" as const,
+      anchor: { ...positionQ.anchor, t: 300 },
+      future: Array.from({ length: 100 }, (_, i) => {
+        const t = 600 + i * 300;
+        return { ...minute(t, 100, 100, 107, 95), end: t + 300 };
+      }),
     };
-    const withFees = { ...settings, cost: 0.25, spread: 0.25 };
-    const result = evaluatePosition(positionQ, withFees, [filled, minute(660, -100)], options);
-    expect(result).toMatchObject({
-      outcome: "manual", reason: "manual", fillAt: 660, end: 660, exit: 102, pnl: 75,
-      r: 0.75, amendments: options.amendments, finalTp: 103.5, finalSl: 101,
+    const settings100 = { ...settings, maxBars: 100 };
+    const bars = Array.from({ length: 501 }, (_, i) => minute(600 + i * 60, i < 250 ? 105 : 101, 101));
+    const deadline = 600 + 100 * 300;
+    expect(evaluatePosition(base, settings100, bars)).toMatchObject({
+      outcome: "expired", end: deadline, maxBars: 100, fillAt: null,
+    });
+    bars[250] = minute(600 + 250 * 60, 100);
+    bars[499] = minute(deadline - 60, 103, 101);
+    bars[500] = minute(deadline, 106);
+    const expected = evaluatePosition(base, settings100, bars);
+    expect(expected).toMatchObject({
+      outcome: "timeout", fillAt: 600 + 251 * 60, end: deadline, exit: 103,
+      finalTp: 104, finalSl: 98, amendments: [], actualRisk: 100, pnl: 150,
     });
     async function* pages(): AsyncIterable<MinutePage> {
-      yield { start: 600, end: 660, bars: [filled] };
-      throw new Error("Manual close must stop before the next page");
+      yield { start: 600, end: bars[250].t, bars: bars.slice(0, 250) };
+      yield { start: bars[250].t, end: deadline, bars: bars.slice(250, 500) };
+      throw new Error("Deadline must stop before the next page");
     }
-    expect(await evaluatePositionPages(positionQ, withFees, pages(), options)).toEqual(result);
-    expect(evaluatePosition(positionQ, settings, [minute(600, 104, 100)], options)).toMatchObject({
-      outcome: "tp", amendments: [], finalTp: 104, exit: 104,
-    });
+    expect(await evaluatePositionPages(base, settings100, pages())).toEqual(expected);
   });
 
   it.each([

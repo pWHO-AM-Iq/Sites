@@ -807,23 +807,12 @@ select option {
   color: var(--amber);
 }
 .replay-controls {
+  align-items: stretch;
   gap: 7px;
-  margin: 14px 0;
+  margin-top: 14px;
 }
-.replay-controls button,
-.action-primary {
-  border: 1px solid var(--line);
-  background: var(--elev);
-  border-radius: 5px;
-}
-.replay-controls button {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 32px;
-}
-.replay-controls svg {
-  width: 16px;
+.replay-controls .action-primary {
+  flex: 1;
 }
 .action-primary {
   width: 100%;
@@ -831,7 +820,8 @@ select option {
   gap: 9px;
   background: #e8be7a;
   color: #241e15;
-  border-color: #dfb46f;
+  border: 1px solid #dfb46f;
+  border-radius: 5px;
   font-weight: 680;
   font-size: 13px;
   padding: 9px 10px;
@@ -1463,6 +1453,7 @@ select option {
   }
   .question-facts {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     font-size: 10px;
   }

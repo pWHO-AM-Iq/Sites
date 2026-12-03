@@ -182,10 +182,10 @@ export default function App() {
   useEffect(() => {
     setTool('cursor');
   }, [q?.id]);
+  const replayDelay = replayDelayMs(s.playback, settings.speed, s.atReplayEnd);
   useEffect(() => {
-    const { phase, playback, cutoff, atReplayEnd, question } = s;
-    if (phase !== 'replay' || playback === 'paused' || viewPending || dialog || confirm) return;
-    const delay = replayDelayMs(playback, settings.speed, atReplayEnd);
+    const { phase, cutoff, atReplayEnd, question } = s;
+    if (phase !== 'replay' || viewPending) return;
     let frame = 0;
     let timer = 0;
     function cancel() {
@@ -198,11 +198,11 @@ export default function App() {
       frame = window.requestAnimationFrame(() => {
         timer = window.setTimeout(() => {
           const current = useSession.getState();
-          if (!document.hidden && current.phase === 'replay' && current.playback === playback
+          if (!document.hidden && current.phase === 'replay'
             && current.question === question && current.cutoff === cutoff && current.atReplayEnd === atReplayEnd) {
             current.advance();
           }
-        }, delay);
+        }, replayDelay);
       });
     }
     schedule();
@@ -211,7 +211,7 @@ export default function App() {
       cancel();
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [s.phase, s.playback, s.question, s.cutoff, s.atReplayEnd, settings.speed, settings.displayFrame, viewPending, dialog, confirm]);
+  }, [s.phase, s.question, s.cutoff, s.atReplayEnd, replayDelay, settings.displayFrame, viewPending]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && confirm) {
@@ -231,11 +231,6 @@ export default function App() {
         return;
       const choice = ({ '1': 'LONG', '2': 'SHORT', '3': 'STAY' } as const)[e.key as '1' | '2' | '3'];
       if (choice) useSession.getState().answer(choice);
-      if (e.code === 'Space' && useSession.getState().phase === 'replay') {
-        e.preventDefault();
-        const current = useSession.getState();
-        current.setPlayback(current.playback === 'paused' ? 'normal' : 'paused');
-      }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -307,14 +302,10 @@ export default function App() {
   const onPositionChange = useCallback(({ entry, tp, sl, width }: ChartPosition) => {
     const store = useSession.getState();
     const draft = store.position;
-    if (!draft) return;
-    if (store.phase === 'replay') {
-      if (tp !== draft.tp || sl !== draft.sl) store.amendExits({ tp, sl });
-    } else if (store.phase === 'decision') {
-      if (entry !== draft.entry) store.setPosition({ entry });
-      else if (tp !== draft.tp || sl !== draft.sl) store.setPosition({ tp, sl });
-      if (width !== store.width) store.setWidth(width);
-    }
+    if (!draft || store.phase !== 'decision') return;
+    if (entry !== draft.entry) store.setPosition({ entry });
+    else if (tp !== draft.tp || sl !== draft.sl) store.setPosition({ tp, sl });
+    if (width !== store.width) store.setWidth(width);
   }, []);
   const markers = useMemo<ChartMarker[]>(() => {
     if (!q || !s.chosen) return [];
@@ -374,7 +365,7 @@ export default function App() {
         data-testid="workbench"
         data-question={q?.id ?? ''}
         data-phase={s.phase}
-        data-playback={s.playback}
+        data-playback={s.phase === 'replay' ? s.playback : 'idle'}
         data-replay-end={s.atReplayEnd}
         data-base={q?.base ?? settings.baseFrame}
         data-frame={settings.displayFrame}
@@ -542,8 +533,7 @@ export default function App() {
                           tp: s.position.tp,
                           sl: s.position.sl,
                           width: s.width,
-                          locked: s.phase !== 'decision' && (s.phase !== 'replay' || s.atReplayEnd || viewPending),
-                          exitsOnly: s.phase === 'replay',
+                          locked: s.phase !== 'decision',
                           entryState: fill ? 'filled' : s.phase === 'decision' ? 'planned' : 'waiting',
                           fillAt: fill?.at,
                           fillPrice: fill?.price,
@@ -551,7 +541,6 @@ export default function App() {
                       : null
                   }
                   onPositionChange={onPositionChange}
-                  onPositionDragStart={s.beginExitEdit}
                 />
                 {(!q || !bars.length || viewError) && (
                   <div className="chart-message" role="status">
@@ -612,7 +601,6 @@ export default function App() {
           </section>
           <TradePanel
             instrument={instrument}
-            viewPending={viewPending}
             visibleThrough={visibleThrough}
             requestNextSet={requestNextSet}
             requestMode={(mode) => {

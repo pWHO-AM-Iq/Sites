@@ -182,8 +182,7 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
     const position = this.state.position;
     const geometry = position && !position.locked ? this.positionGeometry(position) : null;
     if (!geometry) return null;
-    return { x: Math.min(geometry.x2, width - 8), tp: geometry.tp, sl: geometry.sl,
-      entry: position?.exitsOnly ? undefined : geometry.entry };
+    return { x: Math.min(geometry.x2, width - 8), tp: geometry.tp, sl: geometry.sl, entry: geometry.entry };
   }
 
   private shape(drawing: Drawing, width: number, height: number): Shape | null {
@@ -238,10 +237,8 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
 
     let nearest: PositionLevel = 'entry';
     for (const level of ['tp', 'sl'] as const) {
-      const overlapsLockedEntry = position.exitsOnly && nearest === 'entry' && p[level] === p.entry;
-      if (overlapsLockedEntry || Math.abs(point.y - p[level]) < Math.abs(point.y - p[nearest])) nearest = level;
+      if (Math.abs(point.y - p[level]) < Math.abs(point.y - p[nearest])) nearest = level;
     }
-    if (nearest === 'entry' && position.exitsOnly) return;
     const edge = Math.min(p.x2, width - 8);
     if (nearest === 'entry' && Math.hypot(point.x - edge, point.y - p.entry) <= tolerance + 2)
       return 'entry-edge';
@@ -319,7 +316,7 @@ export class ChartOverlay implements ISeriesPrimitive<Time> {
       const handleX = Math.min(x2, width - 8);
       this.handle(ctx, { x: handleX, y: tp }, UP);
       this.handle(ctx, { x: handleX, y: sl }, DOWN);
-      if (!position.exitsOnly) this.handle(ctx, { x: handleX, y: entry }, entryColor);
+      this.handle(ctx, { x: handleX, y: entry }, entryColor);
     }
     const side = position.tp > position.entry ? 1 : -1;
     const risk = (position.entry - position.sl) * side;

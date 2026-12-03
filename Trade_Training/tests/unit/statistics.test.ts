@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Bar, Question } from '../../src/data/schema';
-import { evaluatePosition, type PositionSettings } from '../../src/engines/position';
+import { evaluatePosition, type PositionResult, type PositionSettings } from '../../src/engines/position';
 import { makePositionRecord, parseRecord, summarizePositions } from '../../src/engines/statistics';
 import { exportProfileResults, importProfileResults } from '../../src/stores/profile';
 
@@ -68,18 +68,14 @@ describe('archived position records', () => {
   });
 
   it('archives manual exits and orderly amendments while recognizing realized R against original risk', () => {
-    const market: PositionSettings = { ...order, orderKind: 'market', entry: 100, tp: 106, sl: 96 };
     const amendments = [{ at: 660, tp: 110, sl: 102 }, { at: 660, tp: 111, sl: 102.5 }];
-    const result = evaluatePosition(question, market, [minute(600, 101, 103, 101, 103)], {
-      amendments,
-      manualExitAt: 660,
-    });
-    const record = makePositionRecord(question, result);
-    expect(result).toMatchObject({
+    const result: PositionResult = {
+      side: 'LONG', orderKind: 'market', entry: 100, referencePrice: 100, entryStatus: 'filled', at: 600, maxBars: 2,
       tp: 106, sl: 96, initialTp: 106, initialSl: 96, finalTp: 111, finalSl: 102.5, amendments,
       outcome: 'manual', reason: 'manual', fillPrice: 101, fillAt: 660, end: 660, exit: 103,
       actualRisk: 125, pnl: 50, r: 0.4, rr: 1.5,
-    });
+    };
+    const record = makePositionRecord(question, result);
     const restored = importProfileResults(exportProfileResults([record], 'fixture'), 'fixture');
     expect(restored).toEqual([record]);
     expect(summarizePositions(restored)).toMatchObject({
@@ -99,11 +95,14 @@ describe('archived position records', () => {
 
   it('archives pending amendments at the decision and rejects later changes ordered before them', () => {
     const amendments = [{ at: 600, tp: 103, sl: 95 }, { at: 660, tp: 104, sl: 94 }];
-    const result = evaluatePosition(question, order, future, { amendments });
+    const result: PositionResult = {
+      side: 'LONG', orderKind: 'limit', entry: 98, referencePrice: 100, tp: 102, sl: 96,
+      initialTp: 102, initialSl: 96, finalTp: 104, finalSl: 94, amendments,
+      entryStatus: 'unfilled', fillPrice: null, fillAt: null, exit: null,
+      outcome: 'expired', reason: 'expired', at: 600, end: 720, pnl: null, r: null,
+      rr: 2, actualRisk: null, maxBars: 2,
+    };
     const record = makePositionRecord(question, result);
-    expect(result).toMatchObject({
-      outcome: 'expired', entryStatus: 'unfilled', fillAt: null, amendments, finalTp: 104, finalSl: 94,
-    });
     expect(parseRecord(record)).toEqual(record);
     expect(parseRecord({ ...record, result: {
       ...result, amendments: [...amendments].reverse(), finalTp: 103, finalSl: 95,

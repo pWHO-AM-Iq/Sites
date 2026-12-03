@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import type { Bar, Question } from '../../src/data/schema';
+import type { Question } from '../../src/data/schema';
 
-test('fast-forward paints every candle, can pause, and holds the last candle before grading', async ({ page }) => {
+test('Direction starts automatically, toggles speed and holds the tenth painted candle before grading', async ({ page }) => {
   await page.goto('/?provider=fixture');
   const work = page.getByTestId('workbench');
   await expect(work).toHaveAttribute('data-ready', 'true');
@@ -9,37 +9,45 @@ test('fast-forward paints every candle, can pause, and holds the last candle bef
   const chart = page.getByTestId('training-chart');
   const initialCount = Number(await chart.getAttribute('data-bar-count'));
   const samples = await work.evaluateHandle(el => {
-    const frames: { at: number; bars: number; phase: string; held: boolean; time: number }[] = [];
+    const frames: { at: number; bars: number; phase: string; playback: string; held: boolean; ready: boolean; time: number }[] = [];
     const sample = () => {
       frames.push({
         at: Number(el.dataset.cutoff),
         bars: Number(el.querySelector('[data-testid="training-chart"]')?.getAttribute('data-bar-count')),
-        phase: el.dataset.phase!, held: el.dataset.replayEnd === 'true', time: performance.now(),
+        phase: el.dataset.phase!, playback: el.dataset.playback!, held: el.dataset.replayEnd === 'true',
+        ready: el.dataset.ready === 'true', time: performance.now(),
       });
     };
-    new MutationObserver(sample).observe(el, { attributes: true, attributeFilter: ['data-cutoff', 'data-phase', 'data-replay-end'] });
+    new MutationObserver(sample).observe(el, {
+      attributes: true, subtree: true,
+      attributeFilter: ['data-cutoff', 'data-phase', 'data-playback', 'data-replay-end', 'data-ready', 'data-bar-count'],
+    });
     return frames;
   });
   await page.getByTestId('answer-LONG').click();
   const fast = page.getByTestId('replay-end');
+  await expect(work).toHaveAttribute('data-playback', 'normal');
+  await expect(page.getByTestId('replay-step')).toHaveCount(0);
+  await expect(page.getByTestId('replay-toggle')).toHaveCount(0);
   await fast.click();
   await expect(work).toHaveAttribute('data-playback', 'fast');
-  await expect(work).toHaveAttribute('data-cutoff', String(start));
   await expect(page.getByTestId('grade')).toHaveCount(0);
   await expect.poll(async () => Number(await work.getAttribute('data-cutoff'))).toBeGreaterThan(start);
   await fast.click();
-  await expect(work).toHaveAttribute('data-playback', 'paused');
-  const pausedAt = await work.getAttribute('data-cutoff');
-  await page.waitForTimeout(700);
-  await expect(work).toHaveAttribute('data-cutoff', pausedAt!);
-  await expect(page.getByTestId('grade')).toHaveCount(0);
+  await expect(work).toHaveAttribute('data-playback', 'normal');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const beforeSpace = Number(await work.getAttribute('data-cutoff'));
+  await page.keyboard.press('Space');
+  await expect(work).toHaveAttribute('data-playback', 'normal');
+  await expect.poll(async () => Number(await work.getAttribute('data-cutoff'))).toBeGreaterThan(beforeSpace);
   await fast.click();
   await page.waitForFunction(() => document.querySelector<HTMLElement>('[data-testid="workbench"]')?.dataset.replayEnd === 'true');
   await expect(page.getByTestId('direction-bars-progress')).toHaveText('10 / 10');
   await expect(page.getByTestId('grade')).toHaveCount(0);
   await expect(work).toHaveAttribute('data-phase', 'result');
   const states = await samples.jsonValue();
-  const steps = states.filter(s => s.phase === 'replay' && s.at > start);
+  expect(states.filter(s => s.phase === 'replay').every(s => s.playback === 'normal' || s.playback === 'fast')).toBe(true);
+  const steps = states.filter(s => s.phase === 'replay' && s.ready && s.at > start);
   expect([...new Set(steps.map(s => s.at))]).toEqual(Array.from({ length: 10 }, (_, i) => start + 300 * (i + 1)));
   for (const step of steps) expect(step.bars).toBe(initialCount + (step.at - start) / 300);
   const finalCandle = steps.find(s => s.held)!;
@@ -47,7 +55,7 @@ test('fast-forward paints every candle, can pause, and holds the last candle bef
   await samples.dispose();
 });
 
-test('a slow or failed gold chart view keeps the visible candles and resumes at the same minute', async ({ page }) => {
+test('a delayed and failed gold chart view retries the same M1 cutoff and resumes without another playback click', async ({ page }) => {
   test.skip(process.env.TRADE_REAL_DATA !== '1', 'Requires the private local market catalog.');
   const at = Date.parse('2024-01-10T08:00:00Z') / 1000;
   let exercise: Question | undefined;
@@ -81,10 +89,11 @@ test('a slow or failed gold chart view keeps the visible candles and resumes at 
     await page.getByTestId('input-sl').fill(String(q.anchor.c * 0.8));
     await page.getByTestId('confirm-position').click();
     await expect(work).toHaveAttribute('data-phase', 'replay');
+    await expect(work).toHaveAttribute('data-playback', 'normal');
+    await expect(page.getByTestId('replay-step')).toHaveCount(0);
+    await expect(page.getByTestId('close-position')).toHaveCount(0);
     const chart = page.getByTestId('training-chart');
     const before = await chart.getAttribute('data-bar-count');
-    const fast = page.getByTestId('replay-end');
-    await fast.click();
     await expect(work).toHaveAttribute('data-cutoff', String(at + 60));
     await expect(work).toHaveAttribute('data-ready', 'false');
     await expect(chart).toHaveAttribute('data-bar-count', before!);
@@ -92,26 +101,18 @@ test('a slow or failed gold chart view keeps the visible candles and resumes at 
     await expect(page.getByTestId('grade')).toHaveCount(0);
     await page.waitForTimeout(750);
     await expect(work).toHaveAttribute('data-cutoff', String(at + 60));
-    await fast.click();
     unblock();
-    await page.getByRole('button', { name: '再試行' }).click();
+    const retry = page.getByRole('button', { name: '再試行' });
+    await expect(retry).toBeVisible();
+    await expect(work).toHaveAttribute('data-cutoff', String(at + 60));
+    await expect(chart).toHaveAttribute('data-bar-count', before!);
+    await retry.click();
     await expect(work).toHaveAttribute('data-ready', 'true');
     await expect(chart).toHaveAttribute('data-bar-count', String(Number(before) + 1));
-    await expect(work).toHaveAttribute('data-playback', 'paused');
+    await expect(work).toHaveAttribute('data-playback', 'normal');
     await expect(page.getByTestId('position-entry-status')).toHaveAttribute('data-state', 'filled');
-    const minutesReply = await page.request.get('/api/minutes', {
-      params: { symbol: q.symbol, version: q.version, start: at, until: at + 60 },
-    });
-    const [minute]: Bar[] = await minutesReply.json();
-    const sl = page.getByTestId('input-replay-sl');
-    await sl.fill(String(minute.c * 0.9));
-    await sl.press('Enter');
-    await expect(sl).not.toHaveAttribute('aria-invalid', 'true');
-    await page.getByTestId('close-position').click();
-    await expect(page.getByTestId('grade')).toHaveText('手動決済');
-    await expect(work).toHaveAttribute('data-cutoff', String(minute.end));
-    const exit = page.locator('.result-facts').getByText('終了価格', { exact: true }).locator('xpath=following-sibling::strong[1]');
-    expect(Number((await exit.innerText()).replaceAll(',', ''))).toBe(minute.c);
+    await expect.poll(async () => Number(await work.getAttribute('data-cutoff'))).toBeGreaterThan(at + 60);
+    expect(attempts).toBe(2);
   } finally {
     unblock();
     await page.unrouteAll({ behavior: 'wait' });

@@ -6,10 +6,8 @@ import {
   ChevronRight,
   Flag,
   Keyboard,
-  Pause,
   Play,
   FastForward,
-  StepForward,
   Target,
   TrendingUp,
   Wallet,
@@ -26,6 +24,10 @@ import type { Instrument } from '../data/schema';
 import { price, priceDifference } from './prices';
 function orderName(kind: PositionSettings['orderKind'], t: Labels) {
   return kind === 'limit' ? t.orderLimit : kind === 'stop' ? t.orderStop : t.orderMarket;
+}
+
+function baseHorizon(t: Labels, frame: string, bars: number) {
+  return `${t.base} ${frame} × ${bars}${t.bars}`;
 }
 export function outcome(record: TrainingRecord, t: Labels) {
   const labels = {
@@ -48,19 +50,14 @@ function priceInput(value: number, precision: number) {
   return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
 }
 
-function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, invalidText, disabled }: {
+function PriceField({ label, id, value, precision, onDraft }: {
   label: string;
   id: string;
   value: number;
   precision: number;
-  onDraft?: (value: number) => void;
-  onApply?: (value: number) => boolean;
-  onBegin?: () => void;
-  invalidText?: string;
-  disabled?: boolean;
+  onDraft: (value: number) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
   const parse = (text: string) => {
     const input = text.normalize('NFKC').trim().replace('−', '-');
     if (!/^-?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)$/.test(input)) return NaN;
@@ -70,36 +67,18 @@ function PriceField({ label, id, value, precision, onDraft, onApply, onBegin, in
     <label className={`number-field price-field${id === 'entry' ? ' price-field--entry' : ''}`}>
       <span>{label}</span>
       <input data-testid={'input-' + id} type="text" inputMode="decimal" value={draft ?? priceInput(value, precision)}
-        aria-invalid={invalid || undefined} disabled={disabled}
-        onPointerDown={onBegin} onFocus={onBegin}
         onChange={event => {
           const text = event.currentTarget.value;
           setDraft(text);
-          setInvalid(false);
-          onDraft?.(parse(text));
+          onDraft(parse(text));
         }}
-        onBlur={() => {
-          if (draft !== null && onApply) {
-            const next = parse(draft);
-            if (!Number.isFinite(next) || !onApply(next)) {
-              setDraft(null);
-              setInvalid(true);
-              return;
-            }
-          }
-          setDraft(null);
-          setInvalid(false);
-        }}
+        onBlur={() => setDraft(null)}
         onKeyDown={event => {
           if (event.key === 'Enter') {
             event.preventDefault();
             event.currentTarget.blur();
-          } else if (event.key === 'Escape' && onApply) {
-            setDraft(null);
-            setInvalid(false);
           }
         }} />
-      {invalid && <small className="error-line" role="alert">{invalidText}</small>}
     </label>
   );
 }
@@ -136,6 +115,7 @@ function Numeric({
   );
 }
 function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels }) {
+  const baseFrame = useProfile(settings => settings.settings.baseFrame);
   const session = useSession(),
     p = session.position;
   if (!p) return null;
@@ -190,11 +170,11 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
         {free ? (
           <div className="fixed-horizon" data-testid="fixed-position-horizon">
             <span>{t.holding}</span>
-            <strong>{session.access.position.freeBars}{t.bars}</strong>
+            <strong>{baseHorizon(t, session.question?.base ?? baseFrame, session.access.position.freeBars)}</strong>
             <small>{t.freeHorizon}</small>
           </div>
         ) : (
-          <Numeric label={t.holding} id="max-bars" min={1} max={maxBars} step="1" value={p.maxBars}
+          <Numeric label={`${t.base} ${session.question?.base ?? baseFrame} · ${t.holding}`} id="max-bars" min={1} max={maxBars} step="1" value={p.maxBars}
             onChange={(maxBars) => edit({ maxBars })} />
         )}
         <small>{t.horizonScope}</small>
@@ -279,19 +259,16 @@ function PositionEditor({ instrument, t }: { instrument?: Instrument; t: Labels 
 const utc = (timestamp: number) => new Date(timestamp * 1000).toISOString();
 const utcText = (timestamp: number) => utc(timestamp).slice(0, 16).replace('T', ' ') + ' UTC';
 
-function PositionPlayback({ session, t, visibleThrough, viewPending }: {
+function PositionPlayback({ session, t, visibleThrough }: {
   session: ReturnType<typeof useSession.getState>;
   t: Labels;
   visibleThrough: number;
-  viewPending: boolean;
 }) {
   const p = session.position;
   if (!p) return null;
   const fill = revealedPositionFill(session, visibleThrough);
   const elapsed = elapsedReplayBars(session, visibleThrough);
   const status = fill ? t.filledOrder : t.waitingFill;
-  const editable = session.phase === 'replay';
-  const disabled = viewPending || session.atReplayEnd;
   return (
     <div className="order-playback" data-testid="locked-position">
       <div className="order-status">
@@ -301,13 +278,17 @@ function PositionPlayback({ session, t, visibleThrough, viewPending }: {
         <span>{t.lockedOrder}</span>
       </div>
       <div className="order-boundary">
-        <span>{t.elapsedBars}</span>
+        <span>{t.elapsedBars}{session.question ? ` · ${session.question.base}` : ''}</span>
         <strong data-testid="position-bars-progress">{elapsed} / {p.maxBars}</strong>
       </div>
       <progress aria-label={t.elapsedBars} max={p.maxBars} value={elapsed} />
       <div className="order-planned">
         <span>{p.side} · {orderName(p.orderKind, t)}</span>
         <strong>{price(p.entry, session.quotePrecision)}</strong>
+        <span>{t.tpLabel}</span>
+        <strong data-testid="replay-tp">{price(p.tp, session.quotePrecision)}</strong>
+        <span>{t.slLabel}</span>
+        <strong data-testid="replay-sl">{price(p.sl, session.quotePrecision)}</strong>
         <span>{p.riskPercent == null ? t.risk : t.riskRate}</span>
         <strong>{price(p.riskPercent ?? p.risk, 2)}{p.riskPercent == null ? '' : '%'}</strong>
         {fill && (
@@ -317,32 +298,17 @@ function PositionPlayback({ session, t, visibleThrough, viewPending }: {
           </>
         )}
       </div>
-      {editable && (
-        <>
-          <div className="field-pair">
-            <PriceField label={t.tpLabel} id="replay-tp" value={p.tp} precision={session.quotePrecision}
-              onBegin={session.beginExitEdit} onApply={tp => session.amendExits({ tp })} invalidText={t.invalidExitEdit} disabled={disabled} />
-            <PriceField label={t.slLabel} id="replay-sl" value={p.sl} precision={session.quotePrecision}
-              onBegin={session.beginExitEdit} onApply={sl => session.amendExits({ sl })} invalidText={t.invalidExitEdit} disabled={disabled} />
-          </div>
-          <small>{fill ? t.filledExitEdit : t.pendingExitEdit}</small>
-          {fill && <button type="button" className="action-primary" data-testid="close-position" disabled={disabled}
-            onClick={() => session.closePosition()}>{t.closePosition}</button>}
-        </>
-      )}
     </div>
   );
 }
 export function TradePanel({
   instrument,
-  viewPending,
   visibleThrough,
   requestMode,
   openSettings,
   requestNextSet,
 }: {
   instrument?: Instrument;
-  viewPending: boolean;
   visibleThrough: number;
   requestMode: (m: Mode) => void;
   openSettings: () => void;
@@ -399,6 +365,7 @@ export function TradePanel({
   const horizon = s.mode === 'position'
     ? (s.position?.maxBars ?? s.access.position.freeBars)
     : (q?.future.length ?? settings.prediction);
+  const baseFrame = q?.base ?? settings.baseFrame;
   return (
     <aside className="control-panel">
       <div className="panel-heading">
@@ -442,18 +409,17 @@ export function TradePanel({
         <div className="question-facts">
           <span>{t.current}</span>
           <strong data-testid="decision-price">{price(c, displayPrecision)}</strong>
-          {s.mode === 'position' && done && (
+          {s.mode === 'position' && (done || replay || s.phase === 'grading') && (
             <>
               <span>{t.holding}</span>
-              <strong>{horizon}{t.bars}</strong>
+              <strong data-testid="position-horizon">{baseHorizon(t, baseFrame, horizon)}</strong>
             </>
           )}
           {s.mode === 'direction' && (
             <>
               <span>{t.horizon}</span>
-              <button onClick={openSettings}>
-                {horizon}
-                {t.bars}
+              <button onClick={openSettings} data-testid="direction-horizon">
+                {baseHorizon(t, baseFrame, horizon)}
                 <ChevronRight size={13} />
               </button>
             </>
@@ -501,7 +467,7 @@ export function TradePanel({
             <Activity size={16} />
             {t.grading}
           </div>
-          {s.mode === 'position' && <PositionPlayback session={s} t={t} visibleThrough={visibleThrough} viewPending={viewPending} />}
+          {s.mode === 'position' && <PositionPlayback session={s} t={t} visibleThrough={visibleThrough} />}
         </>
       )}
       {replay && (
@@ -511,32 +477,15 @@ export function TradePanel({
             {t.replay} <span>{s.chosen}</span>
           </h3>
           {s.mode === 'position'
-            ? <PositionPlayback session={s} t={t} visibleThrough={visibleThrough} viewPending={viewPending} />
+            ? <PositionPlayback session={s} t={t} visibleThrough={visibleThrough} />
             : <div className="order-boundary">
-                <span>{t.elapsedBars}</span>
+                <span>{t.elapsedBars} · {baseFrame}</span>
                 <strong data-testid="direction-bars-progress">{elapsedReplayBars(s, visibleThrough)} / {horizon}</strong>
               </div>}
           <div className="replay-controls">
-            <button
-              data-testid="replay-toggle"
-              aria-label={s.playback === 'paused' ? t.replayPlay : t.pause}
-              onClick={() => s.setPlayback(s.playback === 'paused' ? 'normal' : 'paused')}
-            >
-              {s.playback === 'paused' ? <Play /> : <Pause />}
-            </button>
-            <button
-              data-testid="replay-step"
-              aria-label={t.step}
-              disabled={viewPending}
-              onClick={() => {
-                s.setPlayback('paused');
-                s.advance();
-              }}
-            >
-              <StepForward />
-            </button>
             <select
               aria-label={t.speed}
+              data-testid="replay-speed"
               value={settings.speed}
               onChange={(e) => update({ speed: Number(e.target.value) })}
             >
@@ -546,12 +495,12 @@ export function TradePanel({
                 </option>
               ))}
             </select>
+            <button className="action-primary" data-testid="replay-end" aria-pressed={s.playback === 'fast'}
+              onClick={() => s.setPlayback(s.playback === 'fast' ? 'normal' : 'fast')}>
+              {s.playback === 'fast' ? <Play size={16} /> : <FastForward size={16} />}
+              {s.playback === 'fast' ? t.normalReplay : t.fastForward}
+            </button>
           </div>
-          <button className="action-primary" data-testid="replay-end" aria-pressed={s.playback === 'fast'}
-            onClick={() => s.setPlayback(s.playback === 'fast' ? 'paused' : 'fast')}>
-            {s.playback === 'fast' ? <Pause size={16} /> : <FastForward size={16} />}
-            {s.playback === 'fast' ? t.pauseFastForward : t.fastForward}
-          </button>
         </section>
       )}
       {result && (

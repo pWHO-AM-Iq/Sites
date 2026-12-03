@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { Bar, Frame, SampleRequest } from '../../src/data/schema'
 import { FixtureProvider } from '../../src/data/providers/fixture'
-import { finishReplay } from './replay-clock'
+import { finishReplay, freezeReplayClock } from './replay-clock'
 
 const workbench = (page: Page) => page.getByTestId('workbench')
 const chart = (page: Page) => page.getByTestId('training-chart')
@@ -66,7 +66,7 @@ test('direction replay preserves the question and hides dates across chart frame
   await expect(workbench(page)).not.toHaveAttribute('data-question', next)
 })
 
-test('position keeps the entry fixed and exposes replay exits until settlement', async ({ page }) => {
+test('position keeps the order and exits fixed until automatic settlement', async ({ page }) => {
   await page.goto('/?provider=fixture')
   await decision(page)
   await page.getByTestId('mode-position').click()
@@ -89,11 +89,17 @@ test('position keeps the entry fixed and exposes replay exits until settlement',
   await expect(page.getByTestId('confirm-position')).toBeDisabled()
   await tp.fill(original)
   await expect(page.getByTestId('confirm-position')).toBeEnabled()
+  await freezeReplayClock(page)
   await page.getByTestId('confirm-position').click()
   await expect(workbench(page)).toHaveAttribute('data-phase', 'replay')
+  await expect(workbench(page)).toHaveAttribute('data-playback', 'normal')
   await expect(page.getByTestId('input-entry')).toHaveCount(0)
-  await expect(page.getByTestId('input-replay-tp')).toBeVisible()
-  await expect(page.getByTestId('input-replay-sl')).toBeVisible()
+  await expect(page.getByTestId('input-replay-tp')).toHaveCount(0)
+  await expect(page.getByTestId('input-replay-sl')).toHaveCount(0)
+  await expect(page.getByTestId('replay-tp')).toBeVisible()
+  await expect(page.getByTestId('replay-sl')).toBeVisible()
+  await expect(page.getByTestId('position-horizon')).toContainText('100')
+  await expect(chart(page)).toHaveAttribute('data-position', 'locked')
   await page.getByTestId('settings').click()
   const settings = page.getByRole('dialog', { name: '設定' })
   await expect(settings.getByLabel('予測本数')).toHaveCount(0)

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { finishReplay } from './replay-clock';
+import { finishReplay, freezeReplayClock } from './replay-clock';
 
 test('operator-paid user can extend the same real order within the cap before replay', async ({ page, request }) => {
   test.skip(process.env.TRADE_REAL_DATA !== '1', 'Requires the private local market catalog.');
@@ -71,14 +71,20 @@ test('operator-paid user can extend the same real order within the cap before re
     await page.getByTestId('input-entry').fill('0.5');
     await page.getByTestId('input-tp').fill('0.7');
     await page.getByTestId('input-sl').fill('0.3');
+    await freezeReplayClock(page);
     await confirm.click();
     await expect(work).toHaveAttribute('data-phase', 'replay');
+    await expect(work).toHaveAttribute('data-playback', 'normal');
     await expect(work).toHaveAttribute('data-question', id!);
     await expect(work).toHaveAttribute('data-cutoff', String(at));
     await expect(horizon).toHaveCount(0);
     await expect(page.getByTestId('position-bars-progress')).toHaveText('0 / 101');
-    await page.getByTestId('replay-step').click();
-    await expect(page.getByTestId('position-bars-progress')).toHaveText('1 / 101');
+    await expect(page.getByTestId('replay-toggle')).toHaveCount(0);
+    await expect(page.getByTestId('replay-step')).toHaveCount(0);
+    await expect.poll(async () => {
+      await page.clock.runFor(250);
+      return page.getByTestId('position-bars-progress').textContent();
+    }).toBe('1 / 101');
     await finishReplay(page);
     await expect(page.getByTestId('grade')).toHaveText(/未約定で失効/);
     await expect(work).toHaveAttribute('data-cutoff', String(at + 101 * 300));

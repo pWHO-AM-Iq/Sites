@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test';
-import { finishReplay } from './replay-clock';
+import { finishReplay, freezeReplayClock } from './replay-clock';
 
 test.describe('local historical sources',()=>{
   test.skip(process.env.TRADE_REAL_DATA!=='1','Requires the private read-only market catalog and local static sample.');
@@ -27,8 +27,10 @@ test.describe('local historical sources',()=>{
     await expect(page.getByTestId('input-max-bars')).toHaveCount(0);
     await expect(page.getByTestId('fixed-position-horizon')).toContainText('100');
     const orderAt=await work.getAttribute('data-cutoff');
+    await freezeReplayClock(page);
     await page.getByTestId('confirm-position').click();
     await expect(work).toHaveAttribute('data-phase','replay');
+    await expect(work).toHaveAttribute('data-playback','normal');
     await expect(work).toHaveAttribute('data-cutoff',orderAt!);
     await expect(page.getByTestId('position-bars-progress')).toHaveText('0 / 100');
     await finishReplay(page);

@@ -28,7 +28,6 @@ export interface ChartPosition {
   sl: number;
   width: number;
   locked?: boolean;
-  exitsOnly?: boolean;
   entryState?: 'planned' | 'waiting' | 'filled';
   fillPrice?: number;
   fillAt?: number;
@@ -70,7 +69,6 @@ export interface TrainingChartProps {
   onToolChange?: (tool: DrawingTool) => void;
   position?: ChartPosition | null;
   onPositionChange?: (position: ChartPosition) => void;
-  onPositionDragStart?: () => void;
   indicators?: readonly ChartIndicator[];
   markers?: readonly ChartMarker[];
   precision?: number | null;
@@ -128,7 +126,7 @@ export function positionWithValue(
   value: number,
   precision?: number | null,
 ): ChartPosition {
-  if (!Number.isFinite(value) || position.locked || (position.exitsOnly && (handle === 'entry' || handle === 'width'))) return position;
+  if (!Number.isFinite(value) || position.locked) return position;
   if (handle === 'width') return { ...position, width: Math.max(2, Math.min(500, value)) };
   return {
     ...position,
